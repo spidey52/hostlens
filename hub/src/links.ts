@@ -218,7 +218,8 @@ export class Fleet {
       console.log(`[link] ${l.name} up (agent ${m.version ?? '?'}, ${ip})`);
       const since = await this.store.requestsSince(l.id).catch(() => null);
       send(ws, { t: 'linked', server: l.name, hub: this.hubName, requestsImported: since?.imported ?? null, foldersDay: await this.store.foldersDay(l.id).catch(() => null) });
-      void this.db.update(servers).set({ lastSeen: Date.now(), agentVersion: String(m.version ?? '') }).where(eq(servers.id, l.id));
+      // (a Drizzle query runs only when awaited or then'd: never `void` one)
+      this.db.update(servers).set({ lastSeen: Date.now(), agentVersion: String(m.version ?? '') }).where(eq(servers.id, l.id)).catch((e: Error) => console.error(`[link] ${l.name}: saving its version: ${e.message}`));
       ws.on('message', (data) => this.fromAgent(l, data));
       ws.on('close', (code, reason) => {
         if (l.ws !== ws) return;
@@ -257,7 +258,7 @@ export class Fleet {
         const tz = Number(info.tzOffsetMin);
         if (Number.isFinite(tz)) l.tzOffsetMin = tz;
         if (info.buffer) l.backlog = info.buffer;
-        void this.db.update(servers).set({ info, tzOffsetMin: l.tzOffsetMin, agentVersion: String(info.agent ?? '') }).where(eq(servers.id, l.id));
+        this.db.update(servers).set({ info, tzOffsetMin: l.tzOffsetMin, agentVersion: String(info.agent ?? '') }).where(eq(servers.id, l.id)).catch((e: Error) => console.error(`[link] ${l.name}: saving its info: ${e.message}`));
         for (const c of l.channels.values()) send(c.ws, this.hello(l, c));
         return;
       }
