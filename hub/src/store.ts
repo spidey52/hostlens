@@ -30,6 +30,16 @@ type Row = unknown[];
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 const num = (v: unknown) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const str = (v: unknown, max = 500) => String(v ?? '').slice(0, max);
+/** Postgres takes no NUL character in text or jsonb ("GET /%00env" from a scanner, decoded): one would make it refuse
+ *  the whole batch, which the agent then sends again forever. Every string in a batch gets U+FFFD in its place. */
+const noNul = (v: unknown): unknown =>
+  typeof v === 'string'
+    ? v.includes('\u0000') ? v.replace(/\u0000/g, '\ufffd') : v
+    : Array.isArray(v)
+      ? v.map(noNul)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([k, x]) => [noNul(k), noNul(x)]))
+        : v;
 
 /** Rows as VALUES (...), (...): each row's values already as SQL. */
 const values = (rows: SQL[][]) => sql.join(rows.map((r) => sql`(${sql.join(r, sql`, `)})`), sql`, `);
@@ -71,7 +81,7 @@ export class Store {
     const fresh = await this.db.transaction(async (tx) => {
       const r = await tx.execute(sql`INSERT INTO batches (server_id, id, ts) VALUES (${serverId}, ${id}, ${Date.now()}) ON CONFLICT DO NOTHING RETURNING id`);
       if (!r.rows.length) return false;
-      for (let i = 0; i < rows.length; i += 1000) await this.put(tx, serverId, server, id, stream, rows.slice(i, i + 1000) as Row[], i, marks);
+      for (let i = 0; i < rows.length; i += 1000) await this.put(tx, serverId, server, id, stream, rows.slice(i, i + 1000).map(noNul) as Row[], i, marks);
       return true;
     });
     if (fresh) for (const [k, ts] of marks) this.mark(serverId, k, ts);

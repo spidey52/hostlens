@@ -77,6 +77,10 @@ test('hub store: pushed batches stored once, tiers made, answers', { skip: !url 
     assert.equal(r.routes[0].last, m + 9);
     await store.ingest(server.id, name, id(), 'req_imported', [[m]]);
     assert.deepEqual(await store.requestsSince(server.id), { first: m + 1, imported: m });
+    // a NUL in a path (a scanner's /%00env, decoded) is stored, not refused with the whole batch
+    assert.equal(await store.ingest(server.id, name, id(), 'req', [['m', m, 'a.example', '/\u0000env', 1, 0, 0, 1, 0, 0, 0, 0, 0]]), true);
+    assert.equal(await store.ingest(server.id, name, id(), 'req_seen', [['a.example', '/\u0000env', m, m, null, 1]]), true);
+    assert.equal(await store.ingest(server.id, name, id(), 'events', [[m, 'api', 'restart', { note: 'a\u0000b' }]]), true);
     await store.ingest(server.id, name, id(), 'folders', [['2026-12-10', m, '/var/log', 100]]);
     assert.equal(await store.foldersDay(server.id), '2026-12-10');
     await assert.rejects(store.ingest(server.id, name, id(), 'nope', []));

@@ -1,6 +1,6 @@
 {
   "name": "hostlens-hub",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "The Hostlens hub: one sign-in, one store (Postgres) and one alert watcher for every Hostlens agent. Agents connect out to it.",
   "type": "module",
