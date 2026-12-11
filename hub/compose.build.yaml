@@ -1,0 +1,8 @@
+# Building the hub image from this repository instead of pulling it (development, and publishing it):
+#   docker compose -f compose.yaml -f compose.build.yaml build
+# Publish (both CPU kinds, to Docker Hub): npm run image:push  (from hub/)
+services:
+  hub:
+    build:
+      context: ..            # the repository root: the image also builds the page (ui/)
+      dockerfile: hub/Dockerfile

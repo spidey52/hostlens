@@ -1,0 +1,12 @@
+{
+  "name": "hostlens-workspace",
+  "private": true,
+  "scripts": {
+    "demo:db": "docker run -d --name hostlens-hub-pg-dev -e POSTGRES_USER=hostlens -e POSTGRES_PASSWORD=hostlens -p 127.0.0.1:5439:5432 postgres:18-alpine",
+    "demo:hub": "npm --prefix ui run build && npm --prefix hub run build && DATABASE_URL=postgres://hostlens:hostlens@127.0.0.1:5439/hostlens HUB_UI_DIR=$PWD/ui/dist HUB_HOST=127.0.0.1 HUB_NAME=local-hub HUB_PUBLIC_URL=ws://127.0.0.1:9600 HUB_ORIGINS=http://localhost:5199 node hub/dist/main.js start",
+    "demo:up": "PM2_HOME=$PWD/.demo/pm2 pm2 start demo/ecosystem.config.cjs",
+    "demo:ls": "PM2_HOME=$PWD/.demo/pm2 pm2 ls",
+    "demo:down": "PM2_HOME=$PWD/.demo/pm2 pm2 kill",
+    "demo:agent": "npm --prefix agent run build && PM2_HOME=$PWD/.demo/pm2 node agent/dist/cli.js --data-dir .demo/agent --actions"
+  }
+}

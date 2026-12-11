@@ -1,0 +1,59 @@
+{
+  "name": "hostlens",
+  "version": "0.1.0",
+  "description": "Hostlens agent: reads a server's pm2 apps, Docker containers, nginx and disks and sends it all to a Hostlens hub. No open port, no local database.",
+  "bin": {
+    "hostlens": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "!dist/*.test.js",
+    "root",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "typecheck": "tsc --noEmit -p .",
+    "start": "node dist/cli.js",
+    "test": "node --test dist/*.test.js",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test"
+  },
+  "peerDependencies": {
+    "pm2": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "pm2": {
+      "optional": true
+    }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/spidey52/hostlens.git",
+    "directory": "agent"
+  },
+  "homepage": "https://github.com/spidey52/hostlens#readme",
+  "bugs": "https://github.com/spidey52/hostlens/issues",
+  "dependencies": {
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.9.3"
+  },
+  "keywords": [
+    "containers",
+    "dashboard",
+    "docker",
+    "logs",
+    "memory-leak",
+    "monitoring",
+    "nginx",
+    "pm2"
+  ]
+}

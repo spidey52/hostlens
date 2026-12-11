@@ -1,0 +1,33 @@
+# The Hostlens hub (it also serves the page), from the image on Docker Hub: this file and a .env are all a server
+# needs, no source code. It needs a Postgres 18+ database of its own: set DATABASE_URL in .env (see .env.example),
+# or run one next to it with compose.db.yaml. Then:
+#   docker compose pull && docker compose up -d
+#   docker exec -it hostlens-hub hostlens-hub user add <name>      (the first user is an admin)
+#   docker exec -it hostlens-hub hostlens-hub join-token           (the command that joins a server; also on the page)
+# Update: set HUB_VERSION in .env (or leave it on latest), docker compose pull && docker compose up -d.
+# It listens on HUB_BIND:9600: 127.0.0.1 by default (nginx on this machine in front), 0.0.0.0 to be reached directly
+# (e.g. over Tailscale or a private network). The database tables are made by the hub itself when it starts.
+name: hostlens-hub
+services:
+  hub:
+    image: spidey52/hostlens-hub:${HUB_VERSION:-latest}
+    container_name: hostlens-hub
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env (a Postgres 18+ database)}
+      HUB_HOST: 0.0.0.0
+      HUB_PORT: 9600
+      HUB_NAME: ${HUB_NAME:-hostlens-hub}
+      HUB_ORIGINS: ${HUB_ORIGINS:-}
+      HUB_PUBLIC_URL: ${HUB_PUBLIC_URL:-}
+      # nginx / tailscale serve on this machine reach the hub through Docker's bridge gateway
+      HUB_TRUST_PROXY: ${HUB_TRUST_PROXY:-127.0.0.0/8,::1,172.16.0.0/12}
+      HOSTLENS_ALERT_WEBHOOK: ${HOSTLENS_ALERT_WEBHOOK:-}
+      TZ: ${TZ:-UTC}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # a Postgres on this machine: postgres://…@host.docker.internal:5432/…
+    ports:
+      - "${HUB_BIND:-127.0.0.1}:9600:9600"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

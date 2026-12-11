@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/.wrangler
+.demo
+.git
+*.tgz
+**/.env
+agent
+demo
+hub/pg
