@@ -6,6 +6,9 @@ COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY ui/ ./
 RUN npx tsc --noEmit && npx vite build
+# CSS light-dark() is rewritten by the build into a fallback that needs a color-scheme rule this page lacks: the colour
+# then comes out transparent (table headers lost their tint in 0.1.0). Use the colour variables in styles.css instead.
+RUN if grep -q -- '--lightningcss-light' dist/assets/*.css; then echo 'ui: light-dark() in the CSS, see the note above'; exit 1; fi
 
 FROM node:22-alpine AS build
 WORKDIR /app

@@ -6,6 +6,9 @@
   --tooltip-bg: #fff;
   --tooltip-border: rgba(0, 0, 0, 0.12);
   --flash: rgba(37, 125, 224, 0.14);
+  --table-head-bg: var(--mantine-color-gray-1);
+  --table-head-fg: var(--mantine-color-gray-7);
+  --table-foot-bg: var(--mantine-color-gray-0);
 }
 [data-mantine-color-scheme='dark'] {
   --series-1: #338ced;
@@ -14,6 +17,9 @@
   --tooltip-bg: #242424;
   --tooltip-border: rgba(255, 255, 255, 0.14);
   --flash: rgba(51, 140, 237, 0.2);
+  --table-head-bg: var(--mantine-color-dark-6);
+  --table-head-fg: var(--mantine-color-dark-1);
+  --table-foot-bg: var(--mantine-color-dark-7);
 }
 
 .chart { position: relative; width: 100%; }
@@ -180,10 +186,10 @@
 .alert-x { opacity: 0; flex-shrink: 0; }
 .alert-row:hover .alert-x, .alert-x:focus { opacity: 1; }
 /* Tables: a header that reads as a header (tinted, small caps), a footer that stays at the bottom of the box */
-.mantine-Table-thead .mantine-Table-th { background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6)); color: light-dark(var(--mantine-color-gray-7), var(--mantine-color-dark-1)); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; border-bottom: 1px solid var(--mantine-color-default-border); }
+.mantine-Table-thead .mantine-Table-th { background: var(--table-head-bg); color: var(--table-head-fg); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; border-bottom: 1px solid var(--mantine-color-default-border); }
 .table-fill { display: flex; flex-direction: column; }
 .table-fill > .mantine-Table-table, .table-fill > table { flex: 0 0 auto; }
-.table-foot { position: sticky; bottom: 0; left: 0; z-index: 2; margin-top: auto; padding: 6px 10px; background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-7)); border-top: 1px solid var(--mantine-color-default-border); }
+.table-foot { position: sticky; bottom: 0; left: 0; z-index: 2; margin-top: auto; padding: 6px 10px; background: var(--table-foot-bg); border-top: 1px solid var(--mantine-color-default-border); }
 .dash-grid.no-req { grid-template-rows: minmax(0, 1fr); grid-template-areas: 'ram cpu alerts'; }
 @media (max-width: 1100px) { .dash-grid.no-req { grid-template-areas: 'alerts alerts' 'ram cpu'; } }
 /* Storage: tiles, then chart | folder table; the page never scrolls on a normal screen */
