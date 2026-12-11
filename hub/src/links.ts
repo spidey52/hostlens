@@ -360,7 +360,11 @@ export class Fleet {
 
   hello(l: Live, c: Channel) {
     const info = l.info ?? { agent: null, pm2: null, docker: null, intervalMs: 2000, history: null, nginx: null, storage: null, files: null, actions: false, requests: false, root: null };
-    return { ...info, t: 'hello', user: c.user, role: c.role, via: 'hub', link: { up: l.up, since: l.since, error: l.error, stateTs: l.stateTs } };
+    // history is the hub's (the agent keeps none): say so with the hub's own retention, which the page shows
+    const k = this.store.keep;
+    const history = { since: null, keepRawDays: k.rawDays, keepDays: k.days, keepHourlyDays: k.hourlyDays, keepDailyDays: k.dailyDays };
+    const storage = info.storage ? { ...info.storage, keepRawDays: k.rawDays, keepDays: k.days } : info.storage;
+    return { ...info, history, storage, t: 'hello', user: c.user, role: c.role, via: 'hub', link: { up: l.up, since: l.since, error: l.error, stateTs: l.stateTs } };
   }
   snap(l: Live) {
     return JSON.stringify({ t: 'snap', ts: l.stateTs, s: l.services, host: l.host, pm2: l.sources.pm2 ?? 'off', sources: l.sources });
