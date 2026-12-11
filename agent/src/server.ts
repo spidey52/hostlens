@@ -9,12 +9,14 @@
 //                  {t:"data", id, stream, rows}   readings for the hub to store (outbox.ts)
 // Requests (m), all JSON with an id:
 //   logs {svc} (follow one service's logs, null = none; answers with a tail), nginx, nginx-file {path}, nginx-dns,
+//   nginx-certs {fresh} (the certificate nginx gives each HTTPS domain),
 //   action {svc, do}, app-get|app-save|app-delete, docker-rename, docker-env, compose-up, watch, watch-set,
 //   nginx-archived|nginx-archive|nginx-restore|nginx-reload|nginx-logformat, requests-import, disks, docker-df, scan,
 //   ls|read|download|size {path}, ping
 import { listeningPorts, type Collector, type LogLine } from './collector.js';
 import type { Nginx } from './nginx.js';
 import { DnsCheck } from './dns.js';
+import { CertCheck } from './certs.js';
 import type { Root } from './root.js';
 import type { Requests } from './requests.js';
 import { CHANGES, cleanRequest } from './audit.js';
@@ -63,6 +65,7 @@ export interface AgentOptions {
 
 export function startAgent(c: Collector, o: AgentOptions) {
   const dnsCheck = new DnsCheck(o.publicIps);
+  const certCheck = new CertCheck();
   const channels = new Map<number, Client>(); // the hub's users' pages
   let toHub: ((s: string) => void) | null = null; // the hub link, while it is up
   let hubState: { url: string; up: boolean; since: number; error: string | null; hub: string | null } | null = null;
@@ -164,6 +167,21 @@ export function startAgent(c: Collector, o: AgentOptions) {
           void dnsCheck
             .run(names)
             .then((r) => send(cl, { t: 'nginx-dns', id: m.id, ...r }))
+            .catch((e: Error) => send(cl, { t: 'error', id: m.id, message: e.message }));
+          break;
+        }
+        case 'nginx-certs': {
+          const nginx = o.nginx;
+          if (!nginx) throw new Error('no nginx on this server');
+          // every name of a block that listens with ssl over TCP, on its ssl port (one on every address first)
+          const targets = nginx.read().sites.flatMap((s) => {
+            const ls = s.listen.filter((x) => x.ssl && x.port > 0 && !x.udp);
+            const l = ls.find((x) => !x.addr) ?? ls[0];
+            return l ? s.names.map((name) => ({ name, port: l.port, addr: l.addr, proxy: l.proxy })) : [];
+          });
+          void certCheck
+            .run(targets, !!m.fresh)
+            .then((r) => send(cl, { t: 'nginx-certs', id: m.id, ...r }))
             .catch((e: Error) => send(cl, { t: 'error', id: m.id, message: e.message }));
           break;
         }

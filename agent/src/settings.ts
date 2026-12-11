@@ -15,8 +15,6 @@ const KEYS: Record<string, 'value' | 'switch' | 'both'> = {
   pm2: 'both', docker: 'both', nginx: 'both', scan: 'both',
   requests: 'switch', redact: 'switch', system: 'switch', actions: 'switch',
 };
-// settings of older agents (own port, users, history): read past with a note, not an error
-export const OBSOLETE = new Set(['port', 'host', 'public-url', 'ui', 'origin', 'login', 'keep-raw', 'keep', 'keep-hourly', 'keep-daily', 'history', 'prompt']);
 const ON = /^(on|yes|true|1)$/i;
 const OFF = /^(off|no|false|0)$/i;
 
@@ -42,10 +40,6 @@ export function readSettings(dataDir: string): Settings {
     if (!m) throw new Error(`${file} line ${i + 1}: not "key = value": ${raw.trim()}`);
     const [, key, v] = m;
     const value = v.replace(/^(["'])(.*)\1$/, '$2').trim();
-    if (OBSOLETE.has(key)) {
-      console.log(`${file} line ${i + 1}: "${key}" is not used any more (the agent has no port, users or history): it can go`);
-      return;
-    }
     const kind = KEYS[key];
     if (!kind) throw new Error(`${file} line ${i + 1}: unknown setting "${key}" (the keys are: ${Object.keys(KEYS).join(', ')})`);
     if (kind === 'switch' && !ON.test(value) && !OFF.test(value)) throw new Error(`${file} line ${i + 1}: ${key} is on or off`);

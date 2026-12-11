@@ -1,6 +1,6 @@
 {
   "name": "hostlens",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hostlens agent: reads a server's pm2 apps, Docker containers, nginx and disks and sends it all to a Hostlens hub. No open port, no local database.",
   "bin": {
     "hostlens": "dist/cli.js"

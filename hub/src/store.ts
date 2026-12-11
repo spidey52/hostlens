@@ -106,8 +106,10 @@ export class Store {
         return;
       }
       case 'folders': {
-        // [day, ts, path, kb]
-        const ok = rows.filter((r) => /^\d{4}-\d\d-\d\d$/.test(String(r[0])) && r[2]);
+        // [day, ts, path, kb]; the same folder and day once per statement (ON CONFLICT cannot touch a row twice), the last wins
+        const one = new Map<string, Row>();
+        for (const r of rows) if (/^\d{4}-\d\d-\d\d$/.test(String(r[0])) && r[2]) one.set(`${str(r[2], 4000)}|${r[0]}`, r);
+        const ok = [...one.values()];
         if (!ok.length) return;
         await tx.execute(sql`INSERT INTO folders (server_id, day, ts, path, kb) VALUES ${values(ok.map((r) => [sid, sql`${String(r[0])}`, sql`${num(r[1])}`, sql`${str(r[2], 4000)}`, sql`${num(r[3])}`]))}
           ON CONFLICT (server_id, path, day) DO UPDATE SET ts = excluded.ts, kb = excluded.kb`);
@@ -208,7 +210,10 @@ export class Store {
   private range(lo: number, hi: number, size: number, off: number) {
     const from = Math.floor((lo + off) / size) * size - off;
     const to = Math.floor((hi + off) / size) * size - off + size;
-    return [Math.max(from, Date.now() - this.keep.rawDays * DAY + size), to] as const;
+    // not before the first whole period still in the raw readings: a period made again from part of them would
+    // overwrite its full figures
+    const first = Math.ceil((Date.now() - this.keep.rawDays * DAY + off) / size) * size - off;
+    return [Math.max(from, first), to] as const;
   }
 
   private async rollSamples(serverId: string, off: number, lo: number, hi: number) {
@@ -281,7 +286,7 @@ export class Store {
       .catch((e: Error) => console.error('[audit]', e.message));
   }
 
-  // ---- answering (the agent's answers, from the copies)
+  // ---- answering the page, from what is stored
 
   private tier(tiers: { table: string; unit: number; keep: number }[], from: number, want: number) {
     const now = Date.now();

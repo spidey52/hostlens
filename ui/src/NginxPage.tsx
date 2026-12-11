@@ -1,266 +1,161 @@
-// nginx on this server, read only: Sites (each domain, its ports and where every location forwards to, linked to the
-// service on that port), Logs (followed live, like a service's) and Config (every file nginx.conf includes).
-// State in the URL: ntab, nq (search), nshow (filter), file + line (config), log (log file).
+// nginx on this server, read only: Sites (one row per domain: its certificate, where it forwards, its traffic; a click
+// opens the site's dialog, NginxSite.tsx), Logs (followed live, like a service's) and Config (every file nginx.conf
+// includes). State in the URL: ntab, nq (search), nshow (filter), site (the open site), file + line (config), log.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Anchor, Badge, CloseButton, Group, Kbd, Loader, Paper, SegmentedControl, Table, Text, TextInput, Tooltip, UnstyledButton, ActionIcon } from '@mantine/core';
+import { Alert, Badge, CloseButton, Group, Kbd, Loader, Paper, SegmentedControl, Table, Text, TextInput, Tooltip, UnstyledButton, ActionIcon } from '@mantine/core';
 import { IconAlertTriangle, IconArrowBackUp, IconExternalLink, IconFileText, IconFolder, IconLock, IconRefresh, IconSearch } from '@tabler/icons-react';
-import type { Agent, DnsVerdict, NginxDns, NginxLocation, NginxSite, NginxSummary, NginxTarget } from './agent';
+import type { Agent, NginxCerts, NginxDns, NginxSummary, RequestsReply } from './agent';
 import { useAgent } from './ServerView';
-import { ArchiveButton, ArchivedTab, ReloadButton } from './NginxArchive';
+import { ArchivedTab, ReloadButton } from './NginxArchive';
 import { LogView } from './LogView';
 import { setParams, useParam } from './url';
 import { TableFooter, Total, usePaged } from './TableFooter';
 import { fmtDur, fmtMem } from './format';
+import { fmtN, pct } from './RequestsPage';
+import { base, certColor, certOf, ConfLine, destinations, DnsBadge, dnsOf, notHere, rowsOf, trafficOf, type Row } from './NginxParts';
+import { SiteDialog, openSite } from './NginxSite';
 
 type Tab = 'sites' | 'logs' | 'config' | 'archived';
-type Show = 'all' | 'down' | 'here' | 'away' | 'dns';
+type Show = 'all' | 'down' | 'here' | 'away' | 'dns' | 'cert';
 
-export interface Row {
-  key: string;
-  names: string[];
-  ports: { port: number; ssl: boolean; note?: string }[];
-  site: NginxSite; // where to open it in the config
-  locations: NginxLocation[];
-  logs: string[];
-  down: number; // targets on this server where nothing listens
-  here: boolean;
-  away: boolean;
-}
+const MAX_DEST = 3;
+const certTrouble = (r: Row, certs: NginxCerts | null) => ['bad', 'warn'].includes(certOf(r, certs).level);
 
-/** Where a row's domains point, from the DNS check: here if any does; null when none can be looked up. */
-export const dnsOf = (r: Row, dns: NginxDns | null): { verdict: DnsVerdict; ips: string[] } | null => {
-  if (!dns) return null;
-  const found = r.names.map((n) => dns.names[n.toLowerCase()]).filter(Boolean);
-  if (!found.length) return null;
-  for (const v of ['here', 'proxy', 'elsewhere', 'error', 'none'] as DnsVerdict[]) {
-    const hit = found.filter((f) => f.verdict === v);
-    if (hit.length) return { verdict: v, ips: [...new Set(hit.flatMap((f) => f.ips))] };
-  }
-  return null;
-};
-export const notHere = (v: DnsVerdict | undefined) => v === 'elsewhere' || v === 'none';
-
-const onlyReturns = (s: NginxSite) => s.locations.length > 0 && s.locations.every((l) => l.path === '(server)' && l.kind === 'return');
-
-/** One row per domain: nginx usually has a server block for :80 (a redirect or 404) and one for :443. */
-export function rowsOf(sites: NginxSite[]): Row[] {
-  const groups = new Map<string, NginxSite[]>();
-  for (const s of sites) {
-    const k = s.names.join(' ');
-    groups.set(k, [...(groups.get(k) ?? []), s]);
-  }
-  return [...groups.entries()]
-    .map(([key, list]) => {
-      const main = list.find((s) => !onlyReturns(s)) ?? list[0];
-      const ports: Row['ports'] = [];
-      for (const s of list)
-        for (const l of s.listen)
-          if (!ports.some((p) => p.port === l.port && p.ssl === l.ssl)) ports.push({ port: l.port, ssl: l.ssl, note: onlyReturns(s) && s !== main ? `returns ${s.locations[0].to}` : undefined });
-      ports.sort((a, b) => Number(b.ssl) - Number(a.ssl) || a.port - b.port);
-      const locations = list.filter((s) => !onlyReturns(s) || s === main).flatMap((s) => s.locations);
-      const targets = locations.flatMap((l) => l.targets);
-      return {
-        key,
-        names: main.names,
-        ports,
-        site: main,
-        locations,
-        logs: [...new Set(list.flatMap((s) => s.accessLog))],
-        down: targets.filter((t) => t.local && t.up === false).length,
-        here: targets.some((t) => t.local),
-        away: targets.some((t) => !t.local && t.port > 0),
-      };
-    })
-    .sort((a, b) => (a.names[0] === '_') !== (b.names[0] === '_') ? (a.names[0] === '_' ? 1 : -1) : a.names[0].localeCompare(b.names[0]));
-}
-
-const base = (p: string) => p.split('/').pop() ?? p;
-const openConfig = (file: string, line?: number) => setParams({ ntab: 'config', file, line: line ? String(line) : null, nq: null }, true);
-const openLog = (log: string) => setParams({ ntab: 'logs', log }, true);
-
-function TargetView({ agent, t }: { agent: Agent; t: NginxTarget }) {
-  if (t.host === 'unix') return <Text span size="xs" c="dimmed">unix socket</Text>;
-  if (t.svc) {
-    const s = agent.services[t.svc];
-    return (
-      <Tooltip label={`Port ${t.port}: open ${s?.name ?? t.svc}`}>
-        <Badge
-          variant="light"
-          color={s?.status === 'online' ? 'green' : 'red'}
-          size="sm"
-          radius="sm"
-          style={{ cursor: 'pointer', textTransform: 'none' }}
-          onClick={(e) => {
-            e.stopPropagation();
-            setParams({ page: 'services', ntab: null, nq: null, nshow: null, svc: t.svc }, true);
-          }}
-        >
-          {s?.name ?? t.svc}
-        </Badge>
-      </Tooltip>
-    );
-  }
-  if (t.local)
-    return (
-      <Group gap={4} wrap="nowrap" display="inline-flex">
-        <Text span size="xs" ff="monospace">
-          :{t.port || '?'}
-        </Text>
-        {t.up === false ? (
-          <Tooltip label="Nothing listens on this port: nginx answers 502 here">
-            <Badge color="red" variant="light" size="xs" radius="sm" leftSection={<IconAlertTriangle size={10} />}>
-              nothing listening
+/** Where it goes, in one line: each service, port, address, folder or redirect once. */
+function Destinations({ agent, r }: { agent: Agent; r: Row }) {
+  const all = destinations(r);
+  return (
+    <Group gap={4} wrap="wrap">
+      {all.slice(0, MAX_DEST).map((d) => {
+        if (d.kind === 'svc') {
+          const s = agent.services[d.svc!];
+          return (
+            <Badge key={d.label} variant="light" color={s?.status === 'online' ? 'green' : 'red'} size="sm" radius="sm" style={{ textTransform: 'none' }}>
+              {s?.name ?? d.label}
             </Badge>
-          </Tooltip>
-        ) : (
-          <Text span size="xs" c="dimmed">
-            {t.up ? 'not a pm2 app or container' : t.port ? '' : 'set at run time'}
-          </Text>
-        )}
-      </Group>
-    );
-  return (
-    <Group gap={3} wrap="nowrap" display="inline-flex">
-      <Text span size="xs" ff="monospace" c="dimmed">
-        {t.host}
-        {t.port ? `:${t.port}` : ''}
-      </Text>
-      <IconExternalLink size={11} color="var(--mantine-color-dimmed)" />
-    </Group>
-  );
-}
-
-function LocationView({ agent, l }: { agent: Agent; l: NginxLocation }) {
-  return (
-    <Group gap={6} wrap="nowrap" className="ng-loc">
-      {l.path !== '(server)' && (
-        <Text span size="xs" ff="monospace" className="ng-path">
-          {l.path}
-        </Text>
-      )}
-      <Text span size="xs" c="dimmed">
-        →
-      </Text>
-      {l.kind === 'proxy' ? (
-        <Group gap={4} wrap="nowrap">
-          {l.targets.map((t, i) => (
-            <TargetView key={i} agent={agent} t={t} />
-          ))}
-        </Group>
-      ) : l.kind === 'static' ? (
-        <Group gap={3} wrap="nowrap">
-          <IconFolder size={12} color="var(--mantine-color-dimmed)" />
-          <Text span size="xs" ff="monospace" c="dimmed" truncate>
-            {l.to}
-          </Text>
-        </Group>
-      ) : l.kind === 'return' ? (
-        <Group gap={3} wrap="nowrap" style={{ minWidth: 0 }}>
-          <IconArrowBackUp size={12} color="var(--mantine-color-dimmed)" />
-          <Text span size="xs" c="dimmed" truncate>
-            returns {l.to}
-          </Text>
-        </Group>
-      ) : (
-        <Text span size="xs" c="dimmed" truncate>
-          {l.to || 'files'}
+          );
+        }
+        if (d.kind === 'local')
+          return (
+            <Badge key={d.label} variant="light" color={d.down ? 'red' : 'gray'} size="sm" radius="sm" style={{ textTransform: 'none' }} leftSection={d.down ? <IconAlertTriangle size={10} /> : undefined}>
+              {d.label}
+              {d.down ? ' nothing listening' : ''}
+            </Badge>
+          );
+        const icon = d.kind === 'remote' ? <IconExternalLink size={11} /> : d.kind === 'static' ? <IconFolder size={11} /> : d.kind === 'return' ? <IconArrowBackUp size={11} /> : null;
+        return (
+          <Group key={d.label} gap={3} wrap="nowrap" style={{ minWidth: 0, maxWidth: 260 }}>
+            {icon && <span style={{ color: 'var(--mantine-color-dimmed)', display: 'inline-flex' }}>{icon}</span>}
+            <Text size="xs" c="dimmed" ff={d.kind === 'return' ? undefined : 'monospace'} truncate>
+              {d.kind === 'return' ? `returns ${d.label}` : d.label}
+            </Text>
+          </Group>
+        );
+      })}
+      {all.length > MAX_DEST && (
+        <Text size="xs" c="dimmed">
+          +{all.length - MAX_DEST}
         </Text>
       )}
     </Group>
   );
 }
 
-const MAX_LOCS = 4;
-
-function SitesTab({ agent, data, rows, needle, show, dns, reload }: { agent: Agent; data: NginxSummary; rows: Row[]; needle: string; show: Show; dns: NginxDns | null; reload: () => void }) {
-  const [open, setOpen] = useState<Set<string>>(new Set());
+function SitesTab({ agent, data, rows, needle, show, dns, certs, traffic }: { agent: Agent; data: NginxSummary; rows: Row[]; needle: string; show: Show; dns: NginxDns | null; certs: NginxCerts | null; traffic: RequestsReply | null }) {
   const paged = usePaged(rows, `${needle}|${show}`);
+  const counting = !!agent.hello?.requests;
   if (!data.sites.length) return <Text c="dimmed">No server blocks in {data.conf}.</Text>;
   return (
     <Paper withBorder className="table-fill">
-      <Table highlightOnHover stickyHeader verticalSpacing={6} miw={820}>
+      <Table highlightOnHover stickyHeader verticalSpacing={7} miw={860}>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>Domain</Table.Th>
-            <Table.Th>Ports</Table.Th>
-            <Table.Th>Forwards to</Table.Th>
-            <Table.Th>Access log</Table.Th>
+            <Table.Th>Site</Table.Th>
+            <Table.Th>HTTPS</Table.Th>
+            <Table.Th>Goes to</Table.Th>
+            {counting && <Table.Th ta="right">Requests, 24 h</Table.Th>}
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
           {paged.rows.map((r) => {
-            const all = open.has(r.key);
-            const locs = all ? r.locations : r.locations.slice(0, MAX_LOCS);
+            const c = certOf(r, certs);
+            const t = trafficOf(r, traffic?.hosts ?? null);
+            const redirect = r.ports.find((p) => p.note);
             return (
-              <Table.Tr key={r.key} className="row-click" onClick={() => openConfig(r.site.file, r.site.line)}>
+              <Table.Tr key={r.key} className="row-click" onClick={() => openSite(r.key)}>
                 <Table.Td style={{ verticalAlign: 'top' }}>
-                  <Text size="sm" fw={500}>
-                    {r.names[0] === '_' ? 'default (_)' : r.names[0]}
-                  </Text>
-                  {r.names.length > 1 && (
-                    <Tooltip label={r.names.slice(1).join(', ')} multiline maw={360}>
-                      <Text size="xs" c="dimmed" span>
-                        +{r.names.length - 1} more name{r.names.length > 2 ? 's' : ''}
-                      </Text>
-                    </Tooltip>
-                  )}
-                  <Text size="xs" c="dimmed" ff="monospace">
-                    {base(r.site.file)}:{r.site.line}
-                  </Text>
-                  <DnsBadge d={dnsOf(r, dns)} />
-                  <div>
-                    <ArchiveButton agent={agent} file={r.site.file} names={data.sites.filter((x) => x.file === r.site.file).flatMap((x) => x.names)} onDone={reload} />
-                  </div>
-                </Table.Td>
-                <Table.Td style={{ verticalAlign: 'top' }}>
-                  <Group gap={4}>
-                    {r.ports.map((p) => (
-                      <Tooltip key={`${p.port}${p.ssl}`} label={p.note ?? (p.ssl ? 'HTTPS' : 'HTTP')} disabled={!p.note && !p.ssl}>
-                        <Badge variant={p.note ? 'outline' : 'light'} color={p.ssl ? 'blue' : 'gray'} size="sm" radius="sm" leftSection={p.ssl ? <IconLock size={10} /> : undefined}>
-                          {p.port}
-                          {p.note ? ` ${p.note.replace(/^returns /, '→ ').slice(0, 18)}` : ''}
+                  <Group gap={6} wrap="nowrap">
+                    <Text size="sm" fw={500} truncate maw={340}>
+                      {r.names[0] === '_' ? 'default (_)' : r.names[0]}
+                    </Text>
+                    {r.names.length > 1 && (
+                      <Tooltip label={r.names.slice(1).join(', ')} multiline maw={360}>
+                        <Badge size="xs" variant="default" radius="sm">
+                          +{r.names.length - 1}
                         </Badge>
                       </Tooltip>
-                    ))}
+                    )}
+                  </Group>
+                  <Group gap={6} wrap="wrap" mt={2}>
+                    <Text size="xs" c="dimmed">
+                      {r.ports
+                        .filter((p) => !p.note)
+                        .map((p) => p.port)
+                        .join(', ')}
+                      {redirect ? ` · ${redirect.port} → ${/https:/.test(redirect.note ?? '') ? 'https' : (redirect.note ?? '').replace(/^returns /, '')}` : ''}
+                      {' · '}
+                      {base(r.site.file)}
+                    </Text>
+                    <DnsBadge d={dnsOf(r, dns)} />
                   </Group>
                 </Table.Td>
-                <Table.Td style={{ verticalAlign: 'top', maxWidth: 520 }}>
-                  {locs.map((l, i) => (
-                    <LocationView key={i} agent={agent} l={l} />
-                  ))}
-                  {r.locations.length > MAX_LOCS && (
-                    <Anchor
-                      size="xs"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setOpen((s) => {
-                          const n = new Set(s);
-                          if (all) n.delete(r.key);
-                          else n.add(r.key);
-                          return n;
-                        });
-                      }}
-                    >
-                      {all ? 'fewer' : `${r.locations.length - MAX_LOCS} more locations`}
-                    </Anchor>
+                <Table.Td style={{ verticalAlign: 'top' }} w={150}>
+                  {c.level === 'http' ? (
+                    <Text size="xs" c="dimmed">
+                      HTTP only
+                    </Text>
+                  ) : c.level === 'unknown' ? (
+                    <Text size="xs" c="dimmed">
+                      {c.label}
+                    </Text>
+                  ) : (
+                    <Tooltip label={c.detail} multiline maw={360}>
+                      <Badge variant="light" size="sm" radius="sm" color={certColor(c.level)} leftSection={<IconLock size={10} />}>
+                        {c.label}
+                      </Badge>
+                    </Tooltip>
                   )}
                 </Table.Td>
-                <Table.Td style={{ verticalAlign: 'top' }}>
-                  {r.logs.map((l) => (
-                    <Anchor
-                      key={l}
-                      size="xs"
-                      display="block"
-                      ff="monospace"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openLog(l);
-                      }}
-                    >
-                      {base(l)}
-                    </Anchor>
-                  ))}
+                <Table.Td style={{ verticalAlign: 'top', maxWidth: 480 }}>
+                  <Destinations agent={agent} r={r} />
+                  {r.locations.length > 1 && (
+                    <Text size="xs" c="dimmed" mt={2}>
+                      {r.locations.length} locations
+                    </Text>
+                  )}
                 </Table.Td>
+                {counting && (
+                  <Table.Td ta="right" style={{ verticalAlign: 'top' }} w={130}>
+                    {!t ? (
+                      <Text size="xs" c="dimmed">
+                        …
+                      </Text>
+                    ) : t.n ? (
+                      <>
+                        <Text size="sm">{fmtN(t.n)}</Text>
+                        {t.s5 > 0 && (
+                          <Text size="xs" c="red">
+                            {pct(t.s5, t.n)} 5xx
+                          </Text>
+                        )}
+                      </>
+                    ) : (
+                      <Text size="xs" c="dimmed">
+                        none
+                      </Text>
+                    )}
+                  </Table.Td>
+                )}
               </Table.Tr>
             );
           })}
@@ -268,7 +163,15 @@ function SitesTab({ agent, data, rows, needle, show, dns, reload }: { agent: Age
             <Table.Tr>
               <Table.Td colSpan={4}>
                 <Text c="dimmed" size="sm">
-                  {needle ? 'No site matches.' : show === 'down' ? 'Every forward on this server reaches something.' : show === 'dns' ? 'Every domain points to this server.' : 'Nothing here.'}
+                  {needle
+                    ? 'No site matches.'
+                    : show === 'down'
+                      ? 'Every forward on this server reaches something.'
+                      : show === 'dns'
+                        ? 'Every domain points to this server.'
+                        : show === 'cert'
+                          ? 'Every certificate is fine.'
+                          : 'Nothing here.'}
                 </Text>
               </Table.Td>
             </Table.Tr>
@@ -277,6 +180,7 @@ function SitesTab({ agent, data, rows, needle, show, dns, reload }: { agent: Age
       </Table>
       <TableFooter paged={paged} noun="sites" of={data.sites.length}>
         <Total label="nothing listening" value={rows.filter((r) => r.down).length} color={rows.some((r) => r.down) ? 'orange' : undefined} />
+        {certs && <Total label="certificate problems" value={rows.filter((r) => certTrouble(r, certs)).length} color={rows.some((r) => certTrouble(r, certs)) ? 'orange' : undefined} />}
       </TableFooter>
     </Paper>
   );
@@ -318,40 +222,6 @@ function LogsTab({ agent, data }: { agent: Agent; data: NginxSummary }) {
       </div>
     </div>
   );
-}
-
-/** One config line in colour: the directive name, $variables, strings and comments. */
-function ConfLine({ text, q }: { text: string; q: string }) {
-  const parts: React.ReactNode[] = [];
-  let rest = text;
-  const hash = (() => {
-    let quote = '';
-    for (let i = 0; i < text.length; i++) {
-      const c = text[i];
-      if (quote) {
-        if (c === quote) quote = '';
-      } else if (c === '"' || c === "'") quote = c;
-      else if (c === '#' && (i === 0 || /\s/.test(text[i - 1]))) return i;
-    }
-    return -1;
-  })();
-  const comment = hash >= 0 ? text.slice(hash) : '';
-  if (hash >= 0) rest = text.slice(0, hash);
-  const m = /^(\s*)([A-Za-z_][\w.]*)/.exec(rest);
-  if (m) {
-    parts.push(m[1], <span key="d" className="c-dir">{m[2]}</span>);
-    rest = rest.slice(m[0].length);
-  }
-  rest.split(/("[^"]*"|'[^']*'|\$\{?\w+\}?|[{};])/).forEach((p, i) => {
-    if (!p) return;
-    if (p[0] === '"' || p[0] === "'") parts.push(<span key={i} className="c-str">{p}</span>);
-    else if (p[0] === '$') parts.push(<span key={i} className="c-var">{p}</span>);
-    else if (p === '{' || p === '}' || p === ';') parts.push(<span key={i} className="c-punct">{p}</span>);
-    else parts.push(p);
-  });
-  if (comment) parts.push(<span key="c" className="c-com">{comment}</span>);
-  const hit = q && text.toLowerCase().includes(q);
-  return <span className={hit ? 'c-hit' : undefined}>{parts.length ? parts : ' '}</span>;
 }
 
 function ConfigTab({ agent, data, needle }: { agent: Agent; data: NginxSummary; needle: string }) {
@@ -458,11 +328,14 @@ export function NginxPage({ agent }: { agent: Agent }) {
   const tab: Tab = (['sites', 'logs', 'config', 'archived'] as const).includes(tabParam as Tab) ? (tabParam as Tab) : 'sites';
   const [q, setQParam] = useParam('nq');
   const [showParam, setShow] = useParam('nshow', 'all');
-  const show: Show = (['all', 'down', 'here', 'away', 'dns'] as const).includes(showParam as Show) ? (showParam as Show) : 'all';
+  const show: Show = (['all', 'down', 'here', 'away', 'dns', 'cert'] as const).includes(showParam as Show) ? (showParam as Show) : 'all';
+  const [siteKey] = useParam('site');
   const [data, setData] = useState<NginxSummary | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [dns, setDns] = useState<NginxDns | null>(null);
+  const [certs, setCerts] = useState<NginxCerts | null>(null);
+  const [traffic, setTraffic] = useState<RequestsReply | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const open = agent.state === 'open';
 
@@ -477,13 +350,32 @@ export function NginxPage({ agent }: { agent: Agent }) {
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
   };
-  // where each domain points: asked once per visit (the agent keeps the answer 10 minutes); older agents do not know
+  // where each domain points: asked once per visit (the agent keeps the answer 10 minutes)
   useEffect(() => {
     if (!open || !agent.hello?.nginx) return;
     agent
       .nginxDns()
       .then(setDns)
       .catch(() => setDns(null));
+    // the certificate of every HTTPS domain (agents before 0.1.1 cannot: the column stays empty)
+    agent
+      .nginxCerts()
+      .then(setCerts)
+      .catch(() => setCerts(null));
+  }, [agent, open]);
+  // each domain's requests in the last 24 h (the hub's counts), every 5 minutes
+  useEffect(() => {
+    if (!open || !agent.hello?.requests) return;
+    const get = () => {
+      const to = Date.now();
+      agent
+        .requests(to - 86_400_000, to, null)
+        .then(setTraffic)
+        .catch(() => {});
+    };
+    get();
+    const t = window.setInterval(get, 300_000);
+    return () => clearInterval(t);
   }, [agent, open]);
   // read again when it connects, and every minute (a site added on the server shows up)
   useEffect(() => {
@@ -511,14 +403,17 @@ export function NginxPage({ agent }: { agent: Agent }) {
     if (show === 'here' && !r.here) return false;
     if (show === 'away' && !r.away) return false;
     if (show === 'dns' && !notHere(dnsOf(r, dns)?.verdict)) return false;
+    if (show === 'cert' && !certTrouble(r, certs)) return false;
     if (!needle) return true;
     const hay = [...r.names, r.site.file, ...r.locations.flatMap((l) => [l.path, l.to, ...l.targets.map((t) => `${t.host}:${t.port} ${t.svc ?? ''}`)])];
     return hay.some((v) => v.toLowerCase().includes(needle));
   });
   const down = all.filter((r) => r.down).length;
   const dnsAway = all.filter((r) => notHere(dnsOf(r, dns)?.verdict)).length;
+  const certBad = all.filter((r) => certTrouble(r, certs)).length;
+  const site = siteKey ? all.find((r) => r.key === siteKey) : undefined;
 
-  if (!agent.hello?.nginx && agent.hello) return <Text c="dimmed">No nginx on this server (or its agent is older than 0.8.0, or was started with --no-nginx).</Text>;
+  if (!agent.hello?.nginx && agent.hello) return <Text c="dimmed">No nginx on this server (or its agent was started with --no-nginx).</Text>;
 
   return (
     <div className="page-fill">
@@ -546,6 +441,7 @@ export function NginxPage({ agent }: { agent: Agent }) {
                 { value: 'away', label: `Elsewhere ${all.filter((r) => r.away).length}` },
                 ...(down || show === 'down' ? [{ value: 'down', label: `Nothing listening ${down}` }] : []),
                 ...(dnsAway || show === 'dns' ? [{ value: 'dns', label: `Domain not here ${dnsAway}` }] : []),
+                ...(certBad || show === 'cert' ? [{ value: 'cert', label: `Certificate ${certBad}` }] : []),
               ]}
             />
           )}
@@ -593,7 +489,7 @@ export function NginxPage({ agent }: { agent: Agent }) {
       {!data ? (
         !error && <Loader size="sm" />
       ) : tab === 'sites' ? (
-        <SitesTab agent={agent} data={data} rows={rows} needle={needle} show={show} dns={dns} reload={load} />
+        <SitesTab agent={agent} data={data} rows={rows} needle={needle} show={show} dns={dns} certs={certs} traffic={traffic} />
       ) : tab === 'archived' ? (
         <ArchivedTab agent={agent} onChange={load} />
       ) : tab === 'logs' ? (
@@ -601,25 +497,25 @@ export function NginxPage({ agent }: { agent: Agent }) {
       ) : (
         <ConfigTab agent={agent} data={data} needle={needle} />
       )}
+      {data && site && (
+        <SiteDialog
+          agent={agent}
+          row={site}
+          rows={all}
+          data={data}
+          dns={dns}
+          certs={certs}
+          traffic={traffic}
+          reload={load}
+          refreshCerts={() =>
+            agent
+              .nginxCerts(true)
+              .then(setCerts)
+              .catch(() => {})
+          }
+        />
+      )}
     </div>
   );
 }
 
-function DnsBadge({ d }: { d: { verdict: DnsVerdict; ips: string[] } | null }) {
-  if (!d || d.verdict === 'here') return null;
-  const label =
-    d.verdict === 'elsewhere'
-      ? `points to ${d.ips.slice(0, 2).join(', ')}: another server, so this block gets no traffic`
-      : d.verdict === 'none'
-        ? 'no DNS record: this block gets no traffic'
-        : d.verdict === 'proxy'
-          ? 'behind Cloudflare: where it ends up cannot be told from DNS'
-          : 'DNS did not answer';
-  return (
-    <Tooltip label={label} multiline maw={320}>
-      <Badge size="xs" variant="light" color={d.verdict === 'proxy' || d.verdict === 'error' ? 'gray' : 'orange'} mt={2}>
-        {d.verdict === 'elsewhere' ? 'domain points elsewhere' : d.verdict === 'none' ? 'no DNS record' : d.verdict === 'proxy' ? 'Cloudflare' : 'DNS failed'}
-      </Badge>
-    </Tooltip>
-  );
-}

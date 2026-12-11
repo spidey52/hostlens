@@ -32,8 +32,6 @@ export class Outbox {
   private replay: { seg: string; queue: string[]; pending: number; seen: Set<string>; at: number } | null = null;
   private replayAfter = 0;
   private timer: NodeJS.Timeout;
-  /** Rows this agent sent since it started, and when the hub last stored something. */
-  readonly stats = { sent: 0, acked: 0, lastAck: 0 };
   /** Called when the last file was sent and deleted. */
   onEmpty: (() => void) | null = null;
 
@@ -77,8 +75,6 @@ export class Outbox {
     const e = this.inflight.get(id);
     if (!e) return;
     this.inflight.delete(id);
-    this.stats.acked += e.b.rows.length;
-    this.stats.lastAck = Date.now();
     const r = this.replay;
     if (e.seg && r && r.seg === e.seg) {
       r.pending--;
@@ -103,7 +99,6 @@ export class Outbox {
 
   private send(b: Batch, seg?: string) {
     this.inflight.set(b.id, { b, sent: Date.now(), seg });
-    this.stats.sent += b.rows.length;
     this.out!(JSON.stringify({ t: 'data', id: b.id, stream: b.stream, rows: b.rows }));
   }
 

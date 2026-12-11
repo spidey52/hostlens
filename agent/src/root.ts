@@ -104,8 +104,18 @@ export class Root {
   }
 }
 
-/** `hostlens root setup|remove|status`: install the helper root-owned (sudo asks for a password if it needs one). */
-export function rootCommand(args: string[], units: string[]) {
+/** The units in /etc/hostlens/units now (readable by anyone: 644). */
+function currentUnits(): string[] {
+  try {
+    return fs.readFileSync(UNITS, 'utf8').split('\n').map((u) => u.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** `hostlens root setup|remove|status`: install the helper root-owned (sudo asks for a password if it needs one).
+ *  units: --units a,b (null: not given, keep the ones installed; ["none"]: none). */
+export function rootCommand(args: string[], given: string[] | null) {
   const [cmd] = args;
   if (process.platform !== 'linux') throw new Error('the root helper is for Linux servers');
   const user = os.userInfo().username;
@@ -124,7 +134,12 @@ export function rootCommand(args: string[], units: string[]) {
     sudo(['rm', '-f', SUDOERS, HELPER, UNITS]);
     return console.log(`removed ${HELPER}, ${SUDOERS} and ${UNITS}; the archive in ${ARCHIVE} is kept`);
   }
-  if (cmd !== 'setup') throw new Error('usage: hostlens root setup [--units nginx,redis-server] | status | remove');
+  if (cmd !== 'setup') throw new Error('usage: hostlens root setup [--units nginx,redis-server | --units none] | status | remove');
+  // the helper matches the name as systemd shows it without ".service"
+  const kept = given === null ? currentUnits() : [];
+  const named = given === null ? kept : given.length === 1 && given[0] === 'none' ? [] : given;
+  const units = [...new Set(named.map((u) => u.replace(/\.service$/, '')))];
+  if (given === null && kept.length) console.log(`keeping the units already allowed: ${units.join(', ')} (--units a,b to change them, --units none for none)`);
   const bad = units.find((u) => !/^[A-Za-z0-9._@-]+$/.test(u) || u.startsWith('-'));
   if (bad) throw new Error(`not a unit name: ${bad}`);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hostlens-root-'));

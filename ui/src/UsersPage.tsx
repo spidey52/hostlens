@@ -155,7 +155,7 @@ export function UsersPage({ agent }: { agent: Agent }) {
 
   const paged = usePaged(data?.users ?? []);
   const roleCount = (r: Role) =>
-    (data?.users ?? []).filter((u) => (u.role ?? "admin") === r).length;
+    (data?.users ?? []).filter((u) => u.role === r).length;
 
   return (
     <Stack gap="md">
@@ -229,14 +229,14 @@ export function UsersPage({ agent }: { agent: Agent }) {
                           value: o.value,
                           label: ROLE_SHORT[o.value as Role],
                         }))}
-                        value={u.role ?? "admin"}
+                        value={u.role}
                         onChange={(v) =>
                           v && v !== u.role && changeRole(u.name, v as Role)
                         }
                         aria-label={`Role of ${u.name}`}
                       />
                     ) : (
-                      <Text size="sm">{ROLE_SHORT[u.role ?? "admin"]}</Text>
+                      <Text size="sm">{ROLE_SHORT[u.role]}</Text>
                     )}
                   </Table.Td>
                   <Table.Td>

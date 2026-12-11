@@ -116,7 +116,7 @@ systemd)
   [ $# -eq 2 ] || die "usage: systemd restart|stop|start|reload <unit>"
   case "$1" in restart | stop | start | reload) ;; *) die "not an allowed systemd action: $1" ;; esac
   name_ok "$2"
-  [ -r "$UNITS" ] && grep -qxF "$2" "$UNITS" || die "$2 is not in $UNITS (hostlens root setup --units ...)"
+  [ -r "$UNITS" ] && { grep -qxF "$2" "$UNITS" || grep -qxF "$2.service" "$UNITS"; } || die "$2 is not in $UNITS (hostlens root setup --units ...)"
   systemctl "$1" -- "$2"
   ;;
 *)

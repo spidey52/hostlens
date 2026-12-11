@@ -1,95 +1,55 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
+import { Outlet, useRouterState } from '@tanstack/react-router';
+import { createStore, useSelector } from '@tanstack/react-store';
 import { ActionIcon, AppShell, Badge, Box, Burger, Button, Center, Group, Kbd, Menu, NavLink, Paper, PasswordInput, ScrollArea, Stack, Text, TextInput, Title, Tooltip, UnstyledButton, useMantineColorScheme } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { IconApi, IconBook, IconLayoutDashboard, IconCheck, IconChevronDown, IconDatabase, IconFolders, IconLayoutGrid, IconLayoutList, IconWorldWww, IconLogout, IconMoon, IconSearch, IconServer, IconSun } from '@tabler/icons-react';
-import { HUB_HTTP, HUB_URL, loadSession, saveSession, serverUrl } from './servers';
-import { setParams, useParam, escGoesBack } from './url';
-import { HostSummary, ServerFrame, ServicesPage, stateColor, stateLabel, useAgent, useConnection, type Login } from './ServerView';
-import { RequestsPage } from './RequestsPage';
-import { GuidePage } from './GuidePage';
-import { DashboardPage } from './DashboardPage';
+import { HUB_HTTP } from './servers';
+import { app, conns, setCmdOpen, signIn } from './state';
+import { escGoesBack, go, pageOf, switchServer, type Page } from './url';
+import { HostSummary, stateColor, stateLabel, useAgent } from './ServerView';
 import { AlertBell, AlertToasts } from './Alerts';
 import { CMD_KEY, CommandPalette } from './CommandPalette';
-import { FleetPage } from './FleetPage';
-import { NginxPage } from './NginxPage';
-import { StoragePage } from './StoragePage';
-import { FilesPage } from './FilesPage';
 import { Logo } from './Logo';
 import { can, type Agent, type FleetServer } from './agent';
 
-type Page = 'dashboard' | 'services' | 'nginx' | 'requests' | 'storage' | 'files' | 'guide';
 const PAGES: { id: Page; label: string; icon: React.ReactNode }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: <IconLayoutDashboard size={18} /> },
   { id: 'services', label: 'Services', icon: <IconLayoutList size={18} /> },
   { id: 'nginx', label: 'Nginx', icon: <IconWorldWww size={18} /> }, // only for an agent that found nginx
-  { id: 'requests', label: 'Requests', icon: <IconApi size={18} /> }, // agents from 0.11 that count nginx requests
-  { id: 'storage', label: 'Storage', icon: <IconDatabase size={18} /> }, // agents from 0.9.0
-  { id: 'files', label: 'Files', icon: <IconFolders size={18} /> }, // only when the agent was started with --files
+  { id: 'requests', label: 'Requests', icon: <IconApi size={18} /> }, // only when it counts nginx requests
+  { id: 'storage', label: 'Storage', icon: <IconDatabase size={18} /> }, // once the server has sent its disks
+  { id: 'files', label: 'Files', icon: <IconFolders size={18} /> }, // only with --files, for operators and admins
   { id: 'guide', label: 'Guide', icon: <IconBook size={18} /> }, // always, even on the hub's own page
 ];
 
-// the Storage and Files pages' own params, dropped when another page is picked
-const PAGE_PARAMS = { rmode: null, rview: null, gsec: null, htab: null, rrange: null, rhost: null, rtab: null, rdays: null, disk: null, drange: null, fsort: null, fq: null, fpath: null, ffile: null, fdots: null };
-const SVC_PARAMS = { svc: null, tab: null, range: null, logq: null, stream: null };
-
-const noSubscribe = () => () => {};
-const SELECTED = 'hostlens.selected'; // the server shown ('' or none: the hub's own page), kept in this browser
+const NONE = createStore(0);
 
 const fleetColor = (s: FleetServer) => (s.state === 'up' ? 'green' : s.state === 'down' ? 'red' : 'yellow');
 
-export function App() {
-  // the hub that served this page: its session (the only thing kept), or a password typed on the sign-in screen
-  const [session, setSession] = useState<string | null>(loadSession);
-  const [login, setLogin] = useState<Login | null>(null);
-  const onSession = (s: string | undefined) => {
-    saveSession(s ?? null);
-    setSession(s ?? null);
-    if (s) setLogin(null); // signed in: the password is not kept
-  };
-  const signIn = (user: string, password: string) => {
-    saveSession(null);
-    setSession(null);
-    setLogin({ user, password, n: Date.now() });
-  };
-  const signInAgain = () => {
-    saveSession(null);
-    setSession(null);
-    setLogin(null);
-  };
-  const hub = useConnection(HUB_URL, session, login, onSession);
-  // App redraws when the hub's list of servers (or its state) changes, not on every update
-  useSyncExternalStore(hub?.subscribe ?? noSubscribe, () =>
+/** Around every page: the top bar (server picker, the server's RAM / CPU / disk, ⌘K, the bell), the sidebar, and the
+ *  route's page. Without a session: the sign-in screen. */
+export function Shell() {
+  const session = useSelector(app, (s) => s.session);
+  const { hub, srv } = useSelector(conns);
+  const server = useSelector(app, (s) => s.server);
+  const cmdOpen = useSelector(app, (s) => s.cmdOpen);
+  // redrawn when the hub's list of servers (or its state) changes, not on every update
+  useSelector(hub?.changes ?? NONE, () =>
     hub ? JSON.stringify([hub.state, hub.error, hub.hub?.hub, hub.hub?.user, hub.hub?.servers.map((f) => [f.id, f.name, f.state])]) : '',
   );
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  const at = pageOf(path);
 
   const [nav, { toggle: toggleNav }] = useDisclosure();
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   const fleet = hub?.hub?.servers ?? [];
   const hubName = hub?.hub?.hub ?? 'Hub';
-
-  const [selected, setSelectedId] = useState<string>(() => localStorage.getItem(SELECTED) ?? '');
-  const current = fleet.find((s) => s.id === selected); // undefined: the hub's own page
-  const [pageParam, setPageParam] = useParam('page', 'dashboard');
-  const page: Page = PAGES.some((p) => p.id === pageParam) ? (pageParam as Page) : 'dashboard';
-  const setSelected = (id: string) => {
-    if (id !== (current?.id ?? '')) setParams(SVC_PARAMS); // another server's service is not open there
-    if (!id && page !== 'guide') setPageParam(null); // the hub has only its own page
-    setSelectedId(id);
-  };
-  useEffect(() => localStorage.setItem(SELECTED, selected), [selected]);
-  useEffect(() => setParams({ server: null }), []); // links from before: the server is not in the URL any more
-
-  const srv = useConnection(session && current ? serverUrl(current.id) : null, session, null, onSession);
-  const agent = current ? srv : hub; // what the pages, the bell and ⌘K look at
+  const agent = server ? srv : hub; // what the bell, ⌘K and the top bar look at
   // which pages this server has (nginx, storage, ...): they arrive with its hello, after the first draw
-  const has = useSyncExternalStore(agent?.subscribe ?? noSubscribe, () => `${agent?.hello?.nginx ? 'n' : ''}${agent?.hello?.storage ? 's' : ''}${agent?.hello?.files && can(agent, 'operator') ? 'f' : ''}${agent?.hello?.requests ? 'r' : ''}`);
-  const shown = (p: Page) => p === 'guide' || (!!current && (page === p || (p === 'nginx' ? has.includes('n') : p === 'requests' ? has.includes('r') : p === 'storage' ? has.includes('s') : p === 'files' ? has.includes('f') : true)));
-  // the open service (or '@host'), in a dialog: opening it is a step Back undoes; closing drops its own params too
-  const [svcParam] = useParam('svc');
-  const detail = svcParam || null;
-  const setDetail = (k: string | null) => (k ? setParams({ svc: k }, true) : setParams(SVC_PARAMS));
+  const has = useSelector(agent?.changes ?? NONE, () => `${agent?.hello?.nginx ? 'n' : ''}${agent?.hello?.storage ? 's' : ''}${agent?.hello?.files && agent && can(agent, 'operator') ? 'f' : ''}${agent?.hello?.requests ? 'r' : ''}`);
+  const shown = (p: Page) => p === 'guide' || (!!server && (at === p || (p === 'nginx' ? has.includes('n') : p === 'requests' ? has.includes('r') : p === 'storage' ? has.includes('s') : p === 'files' ? has.includes('f') : true)));
   useEffect(() => escGoesBack(), []);
-  const [cmdOpen, setCmdOpen] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -101,7 +61,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  if (!session) return <SignIn hub={hub} onSignIn={signIn} />;
+  if (!session) return <SignIn hub={hub} />;
 
   // '' is the hub's own page (every server at a glance), not a server: the picker shows it apart
   const entries = [
@@ -119,10 +79,10 @@ export function App() {
               <Logo />
               <Title order={4}>Hostlens</Title>
             </Group>
-            {hub && <ServerMenu hub={hub} agent={agent} entries={entries} fleet={fleet} current={current?.id ?? ''} onPick={setSelected} />}
-            {agent && current && (
+            {hub && <ServerMenu hub={hub} agent={agent} entries={entries} fleet={fleet} current={server} onPick={switchServer} />}
+            {agent && server && (
               <Box visibleFrom="md" style={{ minWidth: 0, overflow: 'hidden' }}>
-                <HostSummary agent={agent} onHost={() => setParams({ page: 'services', svc: '@host' }, true)} />
+                <HostSummary agent={agent} onHost={() => go({ page: 'services', svc: '@host' })} />
               </Box>
             )}
           </Group>
@@ -131,7 +91,7 @@ export function App() {
               <IconSearch size={14} />
               <Kbd size="xs">{CMD_KEY}</Kbd>
             </UnstyledButton>
-            {agent && <AlertBell agent={agent} onServer={setSelected} />}
+            {agent && <AlertBell agent={agent} />}
             <Tooltip label={colorScheme === 'dark' ? 'Light mode' : 'Dark mode'}>
               <ActionIcon variant="default" onClick={() => setColorScheme(colorScheme === 'dark' ? 'light' : 'dark')} aria-label="Toggle colour scheme">
                 {colorScheme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />}
@@ -148,9 +108,12 @@ export function App() {
               key={p.id}
               label={p.label}
               leftSection={p.icon}
-              active={page === p.id}
-              onClick={() => {
-                setParams({ page: p.id === 'dashboard' ? null : p.id, ...SVC_PARAMS, ntab: null, nq: null, nshow: null, file: null, line: null, log: null, ...PAGE_PARAMS }, true);
+              active={at === p.id || (p.id === 'dashboard' && at === 'hub')}
+              href={hrefOf(p.id, server)}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; // a new tab: the browser opens the link
+                e.preventDefault();
+                go({ page: p.id });
                 if (nav) toggleNav();
               }}
               style={{ borderRadius: 6 }}
@@ -159,53 +122,30 @@ export function App() {
         </AppShell.Section>
       </AppShell.Navbar>
 
-      {agent && <AlertToasts agent={agent} onServer={setSelected} />}
+      {agent && <AlertToasts agent={agent} />}
       <CommandPalette
         opened={cmdOpen}
         onClose={() => setCmdOpen(false)}
         agent={agent}
         pages={PAGES.filter((p) => shown(p.id))}
         servers={entries}
-        current={current?.id ?? ''}
-        onServer={setSelected}
+        current={server}
+        onServer={switchServer}
         onTheme={() => setColorScheme(colorScheme === 'dark' ? 'light' : 'dark')}
       />
       <AppShell.Main className="main-fill">
-        {page === 'guide' ? (
-          <GuidePage />
-        ) : !current ? (
-          hub && (
-            <ServerFrame agent={hub} name={hubName} onSignIn={signInAgain}>
-              <FleetPage agent={hub} onOpen={setSelected} />
-            </ServerFrame>
-          )
-        ) : (
-          srv && (
-            <ServerFrame agent={srv} name={current.name} onSignIn={signInAgain}>
-              {page === 'dashboard' ? (
-                <DashboardPage agent={srv} onServer={setSelected} />
-              ) : page === 'nginx' ? (
-                <NginxPage agent={srv} />
-              ) : page === 'requests' ? (
-                <RequestsPage agent={srv} />
-              ) : page === 'storage' ? (
-                <StoragePage agent={srv} />
-              ) : page === 'files' ? (
-                <FilesPage agent={srv} />
-              ) : (
-                <ServicesPage agent={srv} detail={detail} setDetail={setDetail} />
-              )}
-            </ServerFrame>
-          )
-        )}
+        <Outlet />
       </AppShell.Main>
     </AppShell>
   );
 }
 
+/** A page's address, for the sidebar's links (a middle click opens it in a new tab). */
+const hrefOf = (p: Page, server: string) => (p === 'guide' ? '/guide' : !server ? '/' : `/s/${encodeURIComponent(server)}${p === 'dashboard' ? '' : `/${p}`}`);
+
 /** No session: sign in to the hub that served this page. */
-function SignIn({ hub, onSignIn }: { hub: Agent | null; onSignIn: (user: string, password: string) => void }) {
-  useSyncExternalStore(hub?.subscribe ?? noSubscribe, () => hub?.version ?? 0);
+function SignIn({ hub }: { hub: Agent | null }) {
+  useSelector(hub?.changes ?? NONE);
   const [name, setName] = useState('Hostlens');
   const [user, setUser] = useState('');
   const [password, setPassword] = useState('');
@@ -217,7 +157,7 @@ function SignIn({ hub, onSignIn }: { hub: Agent | null; onSignIn: (user: string,
   }, []);
   const busy = hub?.state === 'connecting';
   const ok = !!user.trim() && !!password && !busy;
-  const submit = () => ok && onSignIn(user.trim(), password);
+  const submit = () => ok && signIn(user.trim(), password);
   return (
     <Center h="100vh" p="md">
       <Paper withBorder p="lg" w={340}>
@@ -333,14 +273,8 @@ function ServerMenu({
   );
 }
 
-function ConnDot({ agent, dotOnly }: { agent: Agent; dotOnly?: boolean }) {
+function ConnDot({ agent }: { agent: Agent }) {
   useAgent(agent);
-  if (dotOnly)
-    return (
-      <Tooltip label={stateLabel(agent)}>
-        <span className="srv-dot" style={{ background: `var(--mantine-color-${stateColor(agent)}-filled)` }} />
-      </Tooltip>
-    );
   return (
     <Badge variant="dot" color={stateColor(agent)} size="sm" ml={8} style={{ cursor: 'inherit' }}>
       {stateLabel(agent)}

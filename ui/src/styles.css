@@ -28,7 +28,6 @@
 .chart .tick { fill: var(--tick); font-size: 11px; font-variant-numeric: tabular-nums; }
 .chart .line, .spark .line { fill: none; stroke: var(--series-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .spark .line { stroke-width: 1.5; }
-.chart .dot { fill: var(--series-1); stroke: var(--mantine-color-body); stroke-width: 2; }
 .chart .band { fill: var(--series-1); opacity: 0.16; }
 .chart .marker { stroke: var(--critical); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .chart .crosshair { stroke: var(--tick); stroke-width: 1; }

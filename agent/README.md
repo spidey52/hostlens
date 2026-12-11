@@ -16,7 +16,8 @@ echo 'hlt_…' | hostlens hub join wss://hostlens.example.com     # the exact li
 hostlens hub status                                             # linked / not, since when, what waits in the buffer
 ```
 
-The server shows up on the hub by itself, under its host name (`hostlens hub join … --name <name>` for another).
+The server shows up on the hub by itself, under its host name (`hostlens hub join … --name <name>` for another;
+`--token hlt_…` or `--key hlj_…` instead of stdin).
 Run it as the same user that runs pm2; for Docker that user also needs the Docker socket (the `docker` group).
 Node 20+, nothing to compile. `hostlens hub leave` stops using the hub.
 
@@ -31,18 +32,21 @@ buffer too. An agent that has not joined a hub yet buffers from its start.
 
 ## What it keeps
 
-`~/.hostlens/hub.json` (the hub's address and this server's key, mode 600), `logpos.json` (where it read nginx's logs
-up to), `buffer/`, and the settings file. Nothing else: history, request counts, users and the audit log are the
-hub's.
+In `~/.hostlens`: `hub.json` (the hub's address and this server's key, mode 600), `hub-state.json` (how the link is
+doing, for `hostlens hub status`), `logpos.json` (where it read nginx's logs up to), `buffer/`, the settings file,
+`watch.json` (the systemd units and process rules picked in the Watch dialog) and, with `--actions`, `apps/` and
+`compose/` (the settings and env vars Hostlens set on pm2 apps and compose services; mode 600, they hold secrets).
+History, request counts, users and the audit log are the hub's. The file browser never shows this folder.
 
 ## nginx
 
 When the server runs nginx (found at `/etc/nginx/nginx.conf` and the other usual places, or `--nginx <file>`), the
 UI has an Nginx page: every site with its ports and where each location forwards to, matched to the pm2 app or
 container listening on that port (a port where nothing listens is flagged: nginx answers 502 there), the log files
-followed live (access lines by status, 4xx / 5xx filters), and every config file nginx.conf includes. Read only:
-nothing is changed and nginx is never reloaded; only files the config includes and the logs it writes can be
-opened, with passwords and tokens masked. On Ubuntu the logs belong to the `adm` group: the agent's user needs it to
+followed live (access lines by status, 4xx / 5xx filters), and every config file nginx.conf includes. The agent
+itself only reads: only files the config includes and the logs it writes can be opened, with passwords and tokens
+masked. Changes (archive or restore a site, reload, the request log) go only through the root helper, after
+`nginx -t`, for admins. On Ubuntu the logs belong to the `adm` group: the agent's user needs it to
 read them. `--no-nginx` leaves the page out.
 
 
@@ -60,14 +64,15 @@ browser. It shows what the agent's user may read; previews have passwords and to
 `~/.docker` and other credential folders, any file holding a private key or a cloud service-account key (checked by
 content, whatever its name), `.htpasswd`, `.npmrc`, `.pgpass`, shell histories, pm2's `dump.pm2`, the
 agent's own data folder, and `/proc`, `/sys`, `/dev`.
+
 ## Settings file
 
 Instead of flags, put the settings in `~/.hostlens/hostlens.conf`: one `key = value` a line, `#` for comments, keys
 named like the flags (`files = /`, `actions = on`, `pm2 = off`, `buffer-days = 3`). `hostlens config init [flags]` writes
-a commented one from the flags you give, and `hostlens config` shows what is in effect. A flag on the command line wins
-over the file, and an unknown key stops the start with its line number (keys older agents used, such as `port`,
-`login` or `keep`, are skipped with a note). Then the agent starts with just
-`pm2 start hostlens --name hostlens`.
+a commented one from the flags you give, and `hostlens config` shows what the file sets. A flag on the command line
+wins over the file, and an unknown key stops the start with its line number. Then the agent starts with just
+`pm2 start hostlens --name hostlens`. `HOSTLENS_DATA_DIR`, `HOSTLENS_FILES`, `HOSTLENS_ACTIONS=1` and
+`HOSTLENS_PUBLIC_IP` work too; a flag or the file wins over them.
 
 ## Roles
 
@@ -82,8 +87,9 @@ The agent never runs as root. `hostlens root setup [--units nginx,mongod,…]` (
 `/usr/local/sbin/hostlens-root`, a short shell script owned by root, plus a sudoers line that lets the agent's user run
 only that script. It can test and reload nginx, move a site file to `/var/backups/hostlens-nginx/<time>/` and back,
 add the request log (below), and restart, stop, start or reload the systemd units listed in `/etc/hostlens/units`.
-After every nginx change it runs `nginx -t` and undoes the change if the test fails. `hostlens root status` shows what is
-installed, and `hostlens root remove` takes it away again.
+After every nginx change it runs `nginx -t` and undoes the change if the test fails. Running `hostlens root setup` again
+without `--units` keeps the units allowed before; `--units none` allows none (`redis-server` and `redis-server.service`
+are the same unit). `hostlens root status` shows what is installed, and `hostlens root remove` takes it away again.
 
 ## systemd and other processes
 
@@ -120,4 +126,4 @@ whether it worked. The agent's own pm2 process may be restarted, never stopped. 
 The Sites tab checks where each domain's DNS points: to this server, to another one (that server block gets no
 traffic), nowhere, or to Cloudflare (then it cannot be told). This server's addresses are its network interfaces, its
 Google Cloud public address (from the metadata server) and `--public-ip`. Checking is read only. With the root helper
-(below), an admin can archive a site file from the Sites tab and restore it from the Archived tab.
+(above), an admin can archive a site file from the Sites tab and restore it from the Archived tab.

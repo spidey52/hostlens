@@ -26,7 +26,6 @@ export class Alerter {
   private seen = new Map<string, number>(); // server:key -> first seen (for the grace period)
   private gone = new Map<string, number>(); // open alert id -> cause gone since
   private slow = new Map<string, { disks?: any; req?: any; at: number }>();
-  private restarts = new Map<string, number>(); // server:svc -> restart count seen
   private recent: { serverId: string; key: string; until: number; f: Found }[] = []; // short-lived alerts (restarts)
   onChange: (() => void) | null = null;
 

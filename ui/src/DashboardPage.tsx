@@ -1,7 +1,7 @@
 // Everything about one server at a glance. One row of number tiles; below it the requests chart with what needs a
 // look beside it; at the bottom the services using most RAM and CPU, and the busiest domains. It fills the page and never
 // scrolls; every tile, row and card title opens the page with the details.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Anchor,
   Badge,
@@ -16,18 +16,14 @@ import {
 import { IconChevronRight, IconCircleCheck } from "@tabler/icons-react";
 import type { Agent, Svc } from "./agent";
 import { AlertRow, openAlert } from "./Alerts";
-import { insightsOf } from "./insights";
-import { dnsOf, notHere, rowsOf } from "./NginxPage";
+import { useInsights } from "./insights";
+import { dnsOf, notHere, rowsOf } from "./NginxParts";
 import { fmtMs, fmtN, hostLabel, pct } from "./RequestsPage";
 import { useAgent } from "./ServerView";
 import { TimeChart } from "./TimeChart";
-import { fmtCpu, fmtDur, fmtMem } from "./format";
-import { setParams } from "./url";
+import { fmtCpu, fmtMem } from "./format";
+import { go } from "./url";
 
-const go = (params: Record<string, string | null>) =>
-  setParams({ svc: null, tab: null, ...params }, true);
-const tone = (p: number, warn = 80, bad = 90) =>
-  p >= bad ? "red" : p >= warn ? "orange" : undefined;
 
 function Card({
   title,
@@ -170,27 +166,14 @@ export function Fill({ children }: { children: (h: number) => React.ReactNode })
   );
 }
 
-export function DashboardPage({
-  agent,
-  onServer,
-}: {
-  agent: Agent;
-  onServer: (id: string) => void;
-}) {
+export function DashboardPage({ agent }: { agent: Agent }) {
   useAgent(agent);
-  const ins = insightsOf(agent);
-  useSyncExternalStore(ins.subscribe, () => ins.version);
+  const ins = useInsights(agent)!;
   const { alerts, slow } = ins;
-  const h = agent.host;
   const svcs = Object.values(agent.services);
   const running = svcs.filter((s) => s.status === "online").length;
   const notRunning = svcs.length - running;
   const growing = svcs.filter((s) => s.growKbH).length;
-  const ram = h ? (h.memUsedKb / h.memTotalKb) * 100 : 0;
-  const svcRam = svcs.reduce((a, s) => a + s.ramKb, 0);
-  const svcCpu = h
-    ? svcs.reduce((a, s) => a + s.cpu, 0) / Math.max(1, h.cpus)
-    : 0;
   const disks = slow.disks?.disks ?? [];
   const fullest = [...disks].sort((a, b) => b.pct - a.pct)[0];
 
@@ -394,7 +377,7 @@ export function DashboardPage({
                 a={a}
                 compact
                 onDismiss={() => ins.dismiss(a.id)}
-                onClick={() => openAlert(a, onServer)}
+                onClick={() => openAlert(a)}
               />
             ))}
             {!alerts.length && (

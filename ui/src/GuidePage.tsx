@@ -1,27 +1,27 @@
 // The Guide: Hostlens's documentation, laid out like a docs site. Grouped pages on the left (with search), the page
 // in the middle (breadcrumb, title, lead, sections), "On this page" on the right, Previous / Next at the bottom.
-// Works without a server. Pages link here with <GuideLink sec="root" /> (?page=guide&gsec=root).
+// Works without a server. Pages link here with <GuideLink sec="root" /> (/guide?gsec=root).
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActionIcon, Alert, Anchor, Box, Breadcrumbs, Code, CopyButton, Group, Kbd, List, NavLink, Paper, Stack, Table, Text, TextInput, Title, Tooltip, UnstyledButton } from '@mantine/core';
 import { IconAlertTriangle, IconBulb, IconCheck, IconCopy, IconHelpCircle, IconInfoCircle, IconSearch } from '@tabler/icons-react';
-import { setParams, useParam } from './url';
+import { go as goTo, setParams, useParam } from './url';
 
 /** A small "?" link to a Guide page (or a text link with label). */
 export function GuideLink({ sec, label }: { sec: string; label?: string }) {
   const go = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    setParams({ page: 'guide', gsec: sec }, true);
+    goTo({ page: 'guide', gsec: sec });
   };
   if (label)
     return (
-      <Anchor size="xs" href={`?page=guide&gsec=${sec}`} onClick={go}>
+      <Anchor size="xs" href={`/guide?gsec=${sec}`} onClick={go}>
         {label}
       </Anchor>
     );
   return (
     <Tooltip label="How this works (Guide)">
-      <ActionIcon component="a" href={`?page=guide&gsec=${sec}`} variant="subtle" color="gray" size="sm" onClick={go} aria-label="How this works">
+      <ActionIcon component="a" href={`/guide?gsec=${sec}`} variant="subtle" color="gray" size="sm" onClick={go} aria-label="How this works">
         <IconHelpCircle size={15} />
       </ActionIcon>
     </Tooltip>
@@ -93,7 +93,7 @@ const Rows = ({ rows, head }: { rows: ReactNode[][]; head?: string[] }) => (
   </Table>
 );
 const Go = ({ to, children }: { to: string; children: ReactNode }) => (
-  <Anchor size="sm" href={`?page=guide&gsec=${to}`} onClick={(e) => (e.preventDefault(), setParams({ gsec: to }, true))}>
+  <Anchor size="sm" href={`/guide?gsec=${to}`} onClick={(e) => (e.preventDefault(), setParams({ gsec: to }, true))}>
     {children}
   </Anchor>
 );
@@ -199,7 +199,7 @@ export const DOC_PAGES: DocPage[] = [
               Run it on the server: <Code>echo 'hlt_…' | hostlens hub join wss://hostlens.example.com</Code>. The agent connects within 30 seconds, no restart.
             </List.Item>
             <List.Item>
-              The server shows up by itself on the hub's page and in the sidebar, under its hostname. Add <Code>--name &lt;name&gt;</Code> to the join to
+              The server shows up by itself on the hub's page and in the server picker at the top, under its hostname. Add <Code>--name &lt;name&gt;</Code> to the join to
               choose another.
             </List.Item>
           </Steps>
@@ -468,15 +468,18 @@ export const DOC_PAGES: DocPage[] = [
     group: 'Using Hostlens',
     title: 'Nginx',
     lead: 'Every site nginx serves, where it forwards to, whether its domain points here, live logs and the config files.',
-    keywords: 'sites dns domain not here nothing listening archive restore reload config logs',
+    keywords: 'sites dns domain not here nothing listening certificate https ssl expiry archive restore reload config logs',
     sections: [
       {
         id: 'sites',
         title: 'Sites',
         body: (
           <P>
-            For every site: its ports and where each location forwards to (the pm2 app or container on that port). <Ui>Nothing listening</Ui>: nginx forwards
-            to a port where nothing runs. <Ui>Domain not here</Ui>: the domain's DNS points to another server or nowhere, so that site gets no traffic here.
+            One row per domain: its HTTPS certificate, where it forwards to (the pm2 app or container on that port) and its requests in the last 24 h. Click a
+            row for the site: every location, the certificate and DNS, its traffic and routes, its logs (narrowed to the domain) and its own server blocks.
+            <Ui>Nothing listening</Ui>: nginx forwards to a port where nothing runs. <Ui>Domain not here</Ui>: the domain's DNS points to another server or
+            nowhere, so that site gets no traffic here. <Ui>Certificate</Ui>: expired, under 20 days left (Let's Encrypt renews at 30, so renewal is failing),
+            self-signed, or not for that name. The agent asks nginx itself for the certificate, so it needs no root.
           </P>
         ),
       },
@@ -713,7 +716,7 @@ export const DOC_PAGES: DocPage[] = [
               On the hub’s page: <Ui>Add a server</Ui> (or <Ui>Settings</Ui>) shows the join command with the hub’s join token. Run it on the server. The
               token stays hidden until you press show; <Ui>New token</Ui> makes another (servers already joined keep working).
             </List.Item>
-            <List.Item>The server shows up by itself under its hostname (<Code>--name</Code> to choose another), on the hub’s page and in the sidebar.</List.Item>
+            <List.Item>The server shows up by itself under its hostname (<Code>--name</Code> to choose another), on the hub’s page and in the server picker at the top.</List.Item>
           </Steps>
         ),
       },
@@ -774,7 +777,6 @@ export const DOC_PAGES: DocPage[] = [
               [<Code>hostlens-hub start | migrate</Code>, 'the hub itself (in Docker with Postgres) / only bring its database up to date'],
               [<Code>hostlens-hub server remove &lt;name&gt;</Code>, "forget a server and its history (also on the hub's page)"],
               [<Code>hostlens-hub user add|passwd|role|remove|list</Code>, "the hub's users (also on the hub's Users tab)"],
-              [<Code>hostlens-hub user import &lt;file&gt;</Code>, "carry users over from an old agent's config.json (same passwords)"],
               [<Code>hostlens --help</Code>, 'every option'],
               [<Code>docker exec -it hostlens-hub hostlens-hub …</Code>, 'how to run a hub command when the hub runs in Docker'],
             ]}
@@ -788,7 +790,7 @@ export const DOC_PAGES: DocPage[] = [
     group: 'Reference',
     title: 'Settings keys',
     lead: 'Every key of ~/.hostlens/hostlens.conf (the same as the command-line options).',
-    keywords: 'options keys files actions buffer history scan',
+    keywords: 'options keys files actions buffer scan',
     sections: [
       {
         id: 'keys',
@@ -802,7 +804,6 @@ export const DOC_PAGES: DocPage[] = [
               ['requests', 'on', 'count requests from nginx logs'],
               ['system', 'on', 'systemd units and process rules'],
               ['pm2 / docker / nginx', 'found by itself', 'off to leave one out, or where it is'],
-              ['history', 'on', 'record history'],
               ['buffer-days', '1', 'while the hub is unreachable, keep this many days in files (up to 7), oldest dropped first'],
               ['scan', 'every disk', 'folders whose sizes are recorded nightly'],
               ['disk-every', '60', 'seconds between disk readings'],

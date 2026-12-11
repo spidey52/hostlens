@@ -174,10 +174,14 @@ function useUnused(agent: Agent, days: number, on: boolean) {
   const open = agent.state === 'open';
   useEffect(() => {
     if (!open || !on) return;
+    let live = true;
     agent
       .requestsUnused(days)
-      .then((d) => (setData(d), setError('')))
-      .catch((e: Error) => setError(e.message));
+      .then((d) => live && (setData(d), setError('')))
+      .catch((e: Error) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
   }, [agent, open, days, tick, on]);
   return { data, error, reload: () => setTick((x) => x + 1) };
 }

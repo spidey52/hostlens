@@ -29,12 +29,14 @@ your Hostlens hub. It opens no port and keeps no history: the hub stores everyth
 Usage
   hostlens [options]                start the agent (keep it running: pm2 start hostlens --name hostlens)
   hostlens hub join <wss://hub>     join a hub with its join token (on stdin, or asked; from the hub's page),
-                                    or with a server key (hlj_...); --name <name> (default: this host's name)
+                                    or with a server key (hlj_...); --token <hlt_...> or --key <hlj_...> instead
+                                    of stdin; --name <name> (default: this host's name)
   hostlens hub status | leave       how the link and the buffer are doing / stop using the hub
   hostlens config                   show the settings file (~/.hostlens/hostlens.conf: the options below as key = value)
   hostlens config init [options]    write that file, with the options given
   hostlens root setup [--units nginx,redis-server]   Linux: let Hostlens archive nginx sites, reload nginx and
-                                    restart / stop / start those systemd units (installs a root-owned helper + sudo rule)
+                                    restart / stop / start those systemd units (installs a root-owned helper + sudo rule);
+                                    without --units the units allowed before are kept, --units none allows none
   hostlens root status | remove
 
 Options (each can also go in ~/.hostlens/hostlens.conf without the --, e.g. "files = /" or "nginx = off")
@@ -49,7 +51,7 @@ Options (each can also go in ~/.hostlens/hostlens.conf without the --, e.g. "fil
   --docker <socket>   the Docker socket, when it is not in a usual place (default: found on its own)
   --no-docker         do not watch Docker
   --nginx <file>      nginx.conf, when it is not in a usual place (default: /etc/nginx/nginx.conf ...)
-  --no-nginx          no nginx page (its config and logs are only read, never changed)
+  --no-nginx          no nginx page (changes to nginx go only through the root helper: hostlens root setup)
   --no-system         do not show systemd units or processes mapped by a rule
   --no-requests       do not count API requests from the nginx access logs
   --public-ip <ip>    this server's public address(es), for "does this domain point here" (found by itself on Google Cloud)
@@ -61,6 +63,9 @@ Options (each can also go in ~/.hostlens/hostlens.conf without the --, e.g. "fil
   --scan <folders>    folders whose sizes are recorded every night, two levels deep (default on Linux: every disk)
   --no-scan           no nightly folder sizes
   -v, --version       print the version
+
+Environment: HOSTLENS_DATA_DIR (--data-dir), HOSTLENS_FILES (--files), HOSTLENS_ACTIONS=1 (--actions),
+HOSTLENS_PUBLIC_IP (--public-ip); a flag or the settings file wins.
 `;
 
 function parse(argv: string[]) {
@@ -93,11 +98,10 @@ async function main() {
   if (flags.help) return console.log(HELP);
   if (flags.version) return console.log(version);
 
-  const dataDir = path.resolve(str('data-dir', env('DATA_DIR') || defaultDataDir()));
+  const dataDir = path.resolve(str('data-dir', env('DATA_DIR') || path.join(os.homedir(), '.hostlens')));
   if (rest[0] === 'hub') return hubCommand(dataDir, rest.slice(1), flags, version);
   if (rest[0] === 'config') return configCommand(dataDir, rest.slice(1), flags);
-  if (rest[0] === 'root') return rootCommand(rest.slice(1), str('units', '').split(',').map((u) => u.trim()).filter(Boolean));
-  if (rest[0] === 'user' || rest[0] === 'token') throw new Error('users live on the hub: docker exec -it hostlens-hub hostlens-hub user add <name>');
+  if (rest[0] === 'root') return rootCommand(rest.slice(1), str('units', '') ? str('units', '').split(',').map((u) => u.trim()).filter(Boolean) : null);
   if (rest.length) throw new Error(`unknown command "${rest[0]}"\n\n${HELP}`);
   const settings = readSettings(dataDir);
   applySettings(settings, flags);
@@ -201,7 +205,6 @@ async function main() {
   collector.root = root;
   const agent = startAgent(collector, { feed, outbox, version, pm2Version: pm2?.version ?? null, dockerVersion: docker?.version ?? null, intervalMs, nginx, actions, publicIps, storage, files, root, requests, tzOffsetMin: -new Date().getTimezoneOffset() });
   const hubLink = new HubLink(dataDir, agent, version);
-  hubLink.start();
   storage.start();
   if (!flags['no-system']) collector.system = new System(dataDir);
   if (actions) collector.apps = new Apps(dataDir);
@@ -220,8 +223,6 @@ async function main() {
   console.log(`hub         ${hubCfg ? `${hubCfg.url} (this agent connects out to it; no port is opened)` : 'none yet: hostlens hub join <wss://hub> (readings wait in the buffer until then)'}`);
   console.log(`buffer      ${outbox.dir}: up to ${bufferDays} day${bufferDays === 1 ? '' : 's'} while the hub cannot be reached${buf.files ? ` (${buf.files} files waiting, ${(buf.bytes / 1048576).toFixed(1)} MB)` : ''}`);
   console.log(`settings    ${settings.exists ? `${settings.file} (${Object.keys(settings.values).length} set; flags win)` : `none (${settings.file}: hostlens config init)`}`);
-  const old = ['history.db', 'requests.db', 'audit.jsonl', 'sessions.json', 'config.json'].filter((f) => fs.existsSync(path.join(dataDir, f)));
-  if (old.length) console.log(`old files   ${old.join(', ')} in ${dataDir}: left by an older agent that kept its own history (the hub has its copy); they can be deleted`);
 
   let stopping = false;
   const shutdown = () => {
@@ -240,6 +241,9 @@ async function main() {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  // link once the services were read (at most 10 s): the hub's first snapshot of this server is then not empty
+  await Promise.race([collector.ready, new Promise((r) => setTimeout(r, 10_000).unref())]);
+  if (!stopping) hubLink.start();
 }
 
 /** Questions on the terminal. Lines typed (or pasted) ahead wait in a queue; hidden answers are not shown. */
@@ -319,6 +323,7 @@ async function hubCommand(dataDir: string, args: string[], flags: Record<string,
     const c = readHubConfig(dataDir);
     if (!c) return console.log('not on a hub (hostlens hub join <wss://hub>)');
     const s = readHubState(dataDir);
+    if (s && !running(s.pid)) return console.log(`hub      ${c.url}\njoined   ${new Date(c.joined).toLocaleString()}\nagent    not running (pm2 start hostlens): no link${s.buffer?.files ? `; ${s.buffer.files} buffer file${s.buffer.files > 1 ? 's' : ''} waiting` : ''}`);
     const when = (t: number) => new Date(t).toLocaleString();
     const b = s?.buffer;
     console.log(`hub      ${c.url}${s?.hub ? ` (${s.hub})` : ''}\njoined   ${when(c.joined)}\nlink     ${!s || s.url !== c.url ? 'not tried yet (is the agent running?)' : s.up ? `up since ${when(s.since)}` : `down since ${when(s.since)}: ${s.error}`}`);
@@ -328,15 +333,22 @@ async function hubCommand(dataDir: string, args: string[], flags: Record<string,
   throw new Error('usage: hostlens hub join <wss://hub> | hostlens hub leave | hostlens hub status');
 }
 
+/** Is the agent with this pid running? (signal 0 only checks; EPERM: it runs, as another user) */
+function running(pid: number | undefined) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /** After a join, wait up to 40 s for the running agent to report the link (only when one is running). */
 async function waitForLink(dataDir: string, url: string) {
   const before = readHubState(dataDir);
   if (!before?.pid) return;
-  try {
-    process.kill(before.pid, 0);
-  } catch {
-    return console.log('no agent is running with this data folder: start it (pm2 start hostlens) and it connects');
-  }
+  if (!running(before.pid)) return console.log('no agent is running with this data folder: start it (pm2 start hostlens) and it connects');
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 1000));
     const s = readHubState(dataDir);
@@ -356,8 +368,8 @@ function configCommand(dataDir: string, args: string[], flags: Record<string, st
     fs.writeFileSync(s.file, settingsTemplate(given), { mode: 0o600 });
     return console.log(`wrote ${s.file}; start the agent with just: hostlens  (under pm2: pm2 start hostlens --name hostlens)`);
   }
-  if (args.length) throw new Error('usage: hostlens config  (show)  or  hostlens config init [--host ... --files ... --actions]  (write)');
-  if (!s.exists) return console.log(`no settings file: ${s.file}\nwrite one with: hostlens config init [--host ... --files / --actions]`);
+  if (args.length) throw new Error('usage: hostlens config  (show)  or  hostlens config init [--files ... --actions ...]  (write)');
+  if (!s.exists) return console.log(`no settings file: ${s.file}\nwrite one with: hostlens config init [--files / --actions ...]`);
   console.log(`${s.file}:`);
   for (const [k, v] of Object.entries(s.values)) console.log(`  ${k} = ${v}`);
 }
@@ -394,24 +406,8 @@ function registerAt(url: string, token: string, name: string, version: string): 
   });
 }
 
-/** HOSTLENS_x, or PM2_LENS_x as it was called before 0.7.0. */
-const env = (k: string) => process.env[`HOSTLENS_${k}`] || process.env[`PM2_LENS_${k}`] || '';
-
-/** ~/.hostlens; an agent from before 0.7.0 kept everything in ~/.pm2-lens: move it over once (same disk, so a rename). */
-function defaultDataDir() {
-  const dir = path.join(os.homedir(), '.hostlens');
-  const old = path.join(os.homedir(), '.pm2-lens');
-  if (!fs.existsSync(dir) && fs.existsSync(old)) {
-    try {
-      fs.renameSync(old, dir);
-      console.log(`moved ${old} to ${dir} (the new name)`);
-    } catch (e) {
-      console.log(`could not move ${old} to ${dir} (${(e as Error).message}); using ${old}`);
-      return old;
-    }
-  }
-  return dir;
-}
+/** HOSTLENS_x from the environment. */
+const env = (k: string) => process.env[`HOSTLENS_${k}`] || '';
 
 main().catch((e) => {
   console.error(`hostlens: ${(e as Error).message}`);

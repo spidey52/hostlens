@@ -6,8 +6,8 @@ import { IconBook, IconBrandDocker, IconLayoutGrid, IconMoon, IconSearch, IconSe
 import type { Agent } from './agent';
 import { DOC_PAGES } from './GuidePage';
 import { insightsOf } from './insights';
-import { rowsOf } from './NginxPage';
-import { setParams } from './url';
+import { rowsOf } from './NginxParts';
+import { go } from './url';
 
 interface Item {
   id: string;
@@ -53,8 +53,7 @@ export function CommandPalette({
 
   const items = useMemo<Item[]>(() => {
     if (!opened) return [];
-    const go = (params: Record<string, string | null>) => setParams({ svc: null, tab: null, ...params }, true);
-    const out: Item[] = pages.map((p) => ({ id: `page:${p.id}`, group: 'Pages', label: p.label, icon: p.icon, run: () => go({ page: p.id === 'dashboard' ? null : p.id }) }));
+    const out: Item[] = pages.map((p) => ({ id: `page:${p.id}`, group: 'Pages', label: p.label, icon: p.icon, run: () => go({ page: p.id }) }));
     if (agent && !agent.hub)
       for (const s of Object.values(agent.services).sort((a, b) => a.name.localeCompare(b.name)))
         out.push({
@@ -70,7 +69,7 @@ export function CommandPalette({
     if (ngx)
       for (const r of rowsOf(ngx.sites))
         for (const n of r.names.filter((x) => x !== '_' && !x.includes('*')))
-          out.push({ id: `dom:${n}:${r.key}`, group: 'Domains (nginx)', label: n, sub: r.site.file, icon: <IconWorld size={16} />, run: () => go({ page: 'nginx', nq: n }) });
+          out.push({ id: `dom:${n}:${r.key}`, group: 'Domains (nginx)', label: n, sub: r.site.file, icon: <IconWorld size={16} />, run: () => go({ page: 'nginx', site: r.key }) });
     for (const s of servers)
       out.push({
         id: `srv:${s.id}`,
@@ -81,7 +80,7 @@ export function CommandPalette({
         badge: s.id === current ? { text: 'open', color: 'blue' } : undefined,
         run: () => onServer(s.id),
       });
-    for (const d of DOC_PAGES) out.push({ id: `doc:${d.id}`, group: 'Guide', label: d.title, sub: d.lead, icon: <IconBook size={16} />, run: () => setParams({ page: 'guide', gsec: d.id }, true) });
+    for (const d of DOC_PAGES) out.push({ id: `doc:${d.id}`, group: 'Guide', label: d.title, sub: d.lead, icon: <IconBook size={16} />, run: () => go({ page: 'guide', gsec: d.id }) });
     out.push({ id: 'act:theme', group: 'Actions', label: 'Switch light / dark', icon: <IconMoon size={16} />, run: onTheme });
     return out;
   }, [opened, agent, pages, servers, current]);

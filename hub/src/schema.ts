@@ -4,7 +4,7 @@
 // Ids: UUID v7 from Postgres (uuidv7(), Postgres 18+); a server's id is also its address, /agent/<id>.
 // Times are milliseconds since 1970 in bigint columns (what the agents and the page use), not timestamptz.
 // The agents keep nothing: they push their readings (src/links.ts), the hub stores them here and makes the 5-minute,
-// hourly and daily tiers itself (src/rollup.ts), so a server's past stays readable when it is down or gone.
+// hourly and daily tiers itself (src/store.ts), so a server's past stays readable when it is down or gone.
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, index, integer, jsonb, pgTable, primaryKey, real, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
@@ -200,7 +200,7 @@ export const audit = pgTable(
     role: text('role'),
     t: text('t').notNull(),
     data: jsonb('data').$type<Record<string, unknown>>(),
-    hash: text('hash').notNull(), // of the row as the agent sent it: the same row twice is one row
+    hash: text('hash').notNull(), // a server's row: its batch id and place in it (a batch is stored once); the hub's own: random
   },
   (t) => [uniqueIndex('audit_line').on(t.serverId, t.hash), index('audit_ts').on(t.ts)],
 );

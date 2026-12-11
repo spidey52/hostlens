@@ -7,6 +7,8 @@
 //                      state it keeps, passes requests to the agent with who is asking, and answers the stored ones
 //                      (history, events, disks, folders, requests, audit) itself while the server is offline
 // Sign-in on both browser paths: {t:"login", user, password} (answered with {t:"session"}) or {t:"auth", session}.
+// Close codes to a page: 4001 sign in first, 4004 the session ended (signed out, password changed, user removed),
+// 4005 wrong user name or password, 4010 no such server (removed, or an unknown /agent/<id>), 4029 too many tries.
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -15,7 +17,7 @@ import zlib from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Alerter } from './alerts.js';
 import { atLeast, type HubAuth, type Role, type SignedIn } from './auth.js';
-import { send, type Channel, type Fleet, type Live } from './links.js';
+import { closeReason, send, type Channel, type Fleet, type Live } from './links.js';
 import type { Store } from './store.js';
 
 /** Which peers are proxies whose X-Forwarded-For counts: HUB_TRUST_PROXY, addresses or ranges (a.b.c.d/n). */
@@ -57,7 +59,8 @@ const SESSION_CHECK = 60_000;
 const STORED = new Set(['history', 'events', 'disk-history', 'folders', 'requests', 'requests-unused', 'audit']);
 
 export function startServer(o: HubOptions) {
-  const controls = new Set<{ ws: WebSocket; who: SignedIn }>();
+  const controls = new Set<{ ws: WebSocket; who: SignedIn }>(); // the hub's own pages
+  const pages = new Set<{ ws: WebSocket; who: SignedIn }>(); // every signed-in page, the hub's and the servers'
   const failures = new Map<string, { n: number; first: number }>();
   const blocked = (ip: string) => {
     const f = failures.get(ip);
@@ -72,8 +75,12 @@ export function startServer(o: HubOptions) {
   const fleetMsg = async () => ({ t: 'fleet', servers: o.fleet.overview(), alerts: await o.alerter.list() });
   const pushFleet = async () => {
     if (!controls.size) return;
-    const m = JSON.stringify(await fleetMsg());
-    for (const c of controls) send(c.ws, m);
+    try {
+      const m = JSON.stringify(await fleetMsg());
+      for (const c of controls) send(c.ws, m);
+    } catch (e) {
+      console.error('[fleet]', (e as Error).message);
+    }
   };
   o.fleet.onChange = () => void pushFleet();
   o.alerter.onChange = () => void pushFleet();
@@ -110,24 +117,32 @@ export function startServer(o: HubOptions) {
     ws.on('error', () => ws.terminate());
     if (path === '/link') return void o.fleet.attach(ws, ip);
     const server = /^\/agent\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/.exec(path);
-    if (path !== '/' && !server) return ws.close(4004, 'nothing here');
+    if (path !== '/' && !server) return ws.close(4010, 'nothing here');
     signIn(ws, ip, (who, first) => {
+      if (ws.readyState !== ws.OPEN) return; // it left during the sign-in
       const sess = { id: first }; // a new password gives this page a new session
+      const page = { ws, who };
+      pages.add(page);
+      // who is this page's sign-in: its server channel reads role and name from it (links.ts Channel.who)
       const check = setInterval(async () => {
         const now = await o.auth.session(sess.id).catch(() => who);
         if (!now) return ws.close(4004, 'session ended');
+        who.user = now.user; // name and role read fresh
         if (now.role !== who.role) {
           who.role = now.role;
           send(ws, { t: 'role', role: now.role });
         }
       }, SESSION_CHECK);
-      ws.on('close', () => clearInterval(check));
-      if (server) return openServer(ws, ip, who, sess.id, server[1]);
+      ws.on('close', () => {
+        clearInterval(check);
+        pages.delete(page);
+      });
+      if (server) return openServer(ws, who, sess.id, server[1]);
       // the address agents join at: HUB_PUBLIC_URL, else the one this page was opened at
       const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0].trim();
       const secure = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https' || /^https:/.test(String(req.headers.origin ?? ''));
       const joinAt = o.publicUrl || `${secure ? 'wss' : 'ws'}://${host || 'this-hub:9600'}`;
-      return openControl(ws, ip, who, sess, joinAt);
+      return openControl(ws, who, sess, joinAt);
     });
   });
 
@@ -169,10 +184,10 @@ export function startServer(o: HubOptions) {
   }
 
   // ---- one server
-  function openServer(ws: WebSocket, ip: string, who: SignedIn, session: string, pid: string) {
+  function openServer(ws: WebSocket, who: SignedIn, session: string, pid: string) {
     const l = o.fleet.byId(pid);
-    if (!l) return ws.close(4004, 'no such server on this hub');
-    const c: Channel = o.fleet.open(l, ws, who.user, who.role);
+    if (!l) return ws.close(4010, 'server removed');
+    const c: Channel = o.fleet.open(l, ws, who);
     ws.on('close', () => o.fleet.close(l, c));
     ws.on('message', (raw) => {
       let m: any;
@@ -181,9 +196,8 @@ export function startServer(o: HubOptions) {
       } catch {
         return;
       }
-      c.role = who.role; // follows the hub's user (checked every minute)
       if (m?.t === 'logout') {
-        void o.auth.endSession(session);
+        o.auth.endSession(session).catch((e: Error) => console.error('[sign-out]', e.message));
         return ws.close(4004, 'signed out');
       }
       if (l.up && !STORED.has(m?.t)) {
@@ -192,7 +206,6 @@ export function startServer(o: HubOptions) {
       }
       void stored(l, c, m).catch((e: Error) => send(ws, { t: 'error', id: m?.id, message: e.message }));
     });
-    void ip;
   }
 
   /** The hub's own answers: what it stored, always; for a server that is offline also its last known disks, nginx ... */
@@ -238,7 +251,7 @@ export function startServer(o: HubOptions) {
         return send(c.ws, { t: 'requests-unused', id, days, ...(await o.store.unused(l.id, days)), ...(await requestInfo(l, true)) });
       }
       case 'audit':
-        if (!atLeast(c.role, 'admin')) throw new Error('the audit log is for admins');
+        if (!atLeast(c.who.role, 'admin')) throw new Error('the audit log is for admins');
         return send(c.ws, { t: 'audit', id, rows: await o.store.audit(Math.min(Number(m.limit) || 500, 5000), l.id) });
     }
   }
@@ -257,11 +270,13 @@ export function startServer(o: HubOptions) {
   }
 
   // ---- the hub's own page
-  function openControl(ws: WebSocket, ip: string, who: SignedIn, sess: { id: string }, joinAt: string) {
+  function openControl(ws: WebSocket, who: SignedIn, sess: { id: string }, joinAt: string) {
     const c = { ws, who };
     controls.add(c);
     ws.on('close', () => controls.delete(c));
-    void fleetMsg().then((f) => send(ws, { ...f, t: 'hub-hello', hub: o.name, version: o.version, user: who.user, role: who.role, publicUrl: o.publicUrl }));
+    fleetMsg()
+      .then((f) => send(ws, { ...f, t: 'hub-hello', hub: o.name, version: o.version, user: who.user, role: who.role, publicUrl: o.publicUrl }))
+      .catch((e: Error) => ws.close(1011, closeReason(`the hub cannot reach its database (${e.message})`)));
     const audit = (t: string, data: Record<string, unknown>) => o.store.hubAudit(who.user, who.role, t, data);
     ws.on('message', async (raw) => {
       let m: any;
@@ -285,7 +300,7 @@ export function startServer(o: HubOptions) {
             return send(ws, { ...(await fleetMsg()), id });
           case 'audit':
             need('admin');
-            return send(ws, { t: 'audit', id, rows: await o.store.audit(Math.min(Number(m.limit) || 500, 5000)), missing: [] });
+            return send(ws, { t: 'audit', id, rows: await o.store.audit(Math.min(Number(m.limit) || 500, 5000)) });
           // the join command: any server that runs it joins this hub (shows up under its host name)
           case 'join-token':
           case 'join-token-new': {
@@ -327,9 +342,9 @@ export function startServer(o: HubOptions) {
           case 'user-role':
             need('admin');
             await o.auth.setRole(String(m.user ?? ''), m.role as Role);
-            o.fleet.setRole(String(m.user ?? ''), m.role as Role);
-            for (const x of controls)
-              if (x.who.user === m.user) {
+            // every open page of that user, its server pages too: the next request already goes with the new role
+            for (const x of pages)
+              if (x.who.user === m.user && x.who.role !== m.role) {
                 x.who.role = m.role;
                 send(x.ws, { t: 'role', role: m.role });
               }
@@ -339,14 +354,14 @@ export function startServer(o: HubOptions) {
             need('admin');
             await o.auth.rename(String(m.user ?? ''), String(m.to ?? ''));
             await audit('user-rename', { user: m.user, to: m.to });
-            for (const x of controls) if (x.who.user === m.user) x.who.user = String(m.to);
+            for (const x of pages) if (x.who.user === m.user) x.who.user = String(m.to);
             return send(ws, { t: 'ok', id });
           case 'user-remove':
             need('admin');
             if (m.user === who.user) throw new Error('you cannot remove yourself');
             if (!(await o.auth.remove(String(m.user ?? '')))) throw new Error(`no user "${m.user}"`);
             await audit('user-remove', { user: m.user });
-            for (const x of controls) if (x.who.user === m.user) x.ws.close(4004, 'removed');
+            for (const x of pages) if (x.who.user === m.user) x.ws.close(4004, 'removed');
             return send(ws, { t: 'ok', id });
           case 'webhook':
             need('admin');
@@ -365,7 +380,6 @@ export function startServer(o: HubOptions) {
         send(ws, { t: 'error', id, message: (e as Error).message });
       }
     });
-    void ip;
   }
 
   return new Promise<http.Server>((resolve, reject) => {
@@ -399,8 +413,8 @@ const TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-// the built page, read into memory once (about 2 MB, gzipped copies alongside); unknown paths get index.html (the
-// page keeps its state in the query, not the path)
+// the built page, read into memory once (about 2 MB, gzipped copies alongside); any other path gets index.html: the
+// page routes itself (/s/<server>/nginx, /guide)
 function staticPage(dir: string | null | undefined) {
   if (!dir || !fs.existsSync(path.join(dir, 'index.html'))) return null;
   const files = new Map<string, { body: Buffer; gz: Buffer | null; type: string }>();

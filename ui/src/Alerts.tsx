@@ -1,11 +1,11 @@
 // The bell in the app bar (what needs a look, with a count) and the pop-ups when something new comes up. Optionally
 // a desktop notification too, when this tab is in the background (asked once, kept in this browser).
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActionIcon, Anchor, Badge, Box, Divider, Group, Indicator, Notification as Toast, Popover, ScrollArea, Stack, Switch, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import { IconAlertTriangle, IconBell, IconCircleCheck, IconEye, IconInfoCircle, IconUrgent, IconX } from '@tabler/icons-react';
 import type { Agent } from './agent';
-import { insightsOf, type Alert, type Level } from './insights';
-import { setParams } from './url';
+import { insightsOf, useInsights, type Alert, type Level } from './insights';
+import { go } from './url';
 
 export const LEVEL_COLOR: Record<Level, string> = { critical: 'red', warning: 'orange', info: 'blue' };
 export const LevelIcon = ({ level, size = 16 }: { level: Level; size?: number }) =>
@@ -13,23 +13,11 @@ export const LevelIcon = ({ level, size = 16 }: { level: Level; size?: number })
 
 const NOTIFY_KEY = 'hostlens.desktopNotify';
 
-export function useAlerts(agent: Agent | null): Alert[] {
-  const ins = agent ? insightsOf(agent) : null;
-  useSyncExternalStore(ins?.subscribe ?? noop, () => ins?.version ?? 0);
-  return ins?.alerts ?? [];
-}
-export function useDismissed(agent: Agent | null): Alert[] {
-  const ins = agent ? insightsOf(agent) : null;
-  useSyncExternalStore(ins?.subscribe ?? noop, () => ins?.version ?? 0);
-  return ins?.hidden ?? [];
-}
-const noop = () => () => {};
+export const useAlerts = (agent: Agent | null): Alert[] => useInsights(agent)?.alerts ?? [];
+export const useDismissed = (agent: Agent | null): Alert[] => useInsights(agent)?.hidden ?? [];
 
-/** Go to where an alert points (and, on a hub, open that server). */
-export function openAlert(a: Alert, onServer?: (id: string) => void) {
-  if (a.server && onServer) onServer(a.server);
-  setParams({ svc: null, tab: null, ...a.go }, true);
-}
+/** Go to where an alert points (on a hub: on the server it is about). */
+export const openAlert = (a: Alert) => go(a.server ? { ...a.go, server: a.server } : a.go);
 
 export function AlertRow({ a, onClick, compact, onDismiss, dismissed }: { a: Alert; onClick: () => void; compact?: boolean; onDismiss?: () => void; dismissed?: boolean }) {
   return (
@@ -72,7 +60,7 @@ export function AlertRow({ a, onClick, compact, onDismiss, dismissed }: { a: Ale
   );
 }
 
-export function AlertBell({ agent, onServer }: { agent: Agent; onServer: (id: string) => void }) {
+export function AlertBell({ agent }: { agent: Agent }) {
   const alerts = useAlerts(agent);
   const hidden = useDismissed(agent);
   const [showHidden, setShowHidden] = useState(false);
@@ -125,7 +113,7 @@ export function AlertBell({ agent, onServer }: { agent: Agent; onServer: (id: st
                 onDismiss={() => ins.dismiss(a.id)}
                 onClick={() => {
                   setOpen(false);
-                  openAlert(a, onServer);
+                  openAlert(a);
                 }}
               />
             ))}
@@ -138,7 +126,7 @@ export function AlertBell({ agent, onServer }: { agent: Agent; onServer: (id: st
                   onDismiss={() => ins.restore(a.id)}
                   onClick={() => {
                     setOpen(false);
-                    openAlert(a, onServer);
+                    openAlert(a);
                   }}
                 />
               ))}
@@ -178,12 +166,19 @@ export function AlertBell({ agent, onServer }: { agent: Agent; onServer: (id: st
 }
 
 /** Pop-ups for alerts that come up while the page is open (not for the ones already there when it opened). */
-export function AlertToasts({ agent, onServer }: { agent: Agent; onServer: (id: string) => void }) {
+export function AlertToasts({ agent }: { agent: Agent }) {
   const alerts = useAlerts(agent);
   const seen = useRef<Set<string> | null>(null);
+  const seenOf = useRef<Agent | null>(null); // the connection `seen` belongs to
   const quietUntil = useRef(0); // the slow data (disks, requests, nginx) arrives over the first minute: no pop-ups for it
   const [toasts, setToasts] = useState<Alert[]>([]);
   useEffect(() => {
+    // another server (or the hub's page): start again, before comparing (its alerts are not new)
+    if (seenOf.current !== agent) {
+      seenOf.current = agent;
+      seen.current = null;
+      setToasts([]);
+    }
     if (agent.state !== 'open') return;
     if (!seen.current) {
       // the first list after connecting: what was already wrong is in the bell, not popped up
@@ -206,14 +201,11 @@ export function AlertToasts({ agent, onServer }: { agent: Agent; onServer: (id: 
         const n = new Notification(`Hostlens: ${a.title}`, { body: a.detail, tag: a.id });
         n.onclick = () => {
           window.focus();
-          openAlert(a, onServer);
+          openAlert(a);
         };
       }
     }
-  }, [alerts, agent.state]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    seen.current = null; // another server: start again
-  }, [agent]);
+  }, [alerts, agent, agent.state]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!toasts.length) return null;
   return (
     <Stack gap="xs" className="toasts">
@@ -228,7 +220,7 @@ export function AlertToasts({ agent, onServer }: { agent: Agent; onServer: (id: 
           style={{ cursor: 'pointer' }}
           onClick={() => {
             setToasts((t) => t.filter((x) => x.id !== a.id));
-            openAlert(a, onServer);
+            openAlert(a);
           }}
         >
           {a.detail}

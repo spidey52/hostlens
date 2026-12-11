@@ -178,6 +178,7 @@ export class Storage extends EventEmitter {
     } catch (e) {
       this.lastScanError = (e as Error).message;
     } finally {
+      this.feed.setFolderDay(day); // done for today, rows or not: no new try every 10 minutes
       this.scanning = null;
       this.emit('scan', null);
     }

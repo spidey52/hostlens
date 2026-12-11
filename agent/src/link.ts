@@ -113,12 +113,15 @@ export class HubLink {
     const c = readHubConfig(this.dataDir);
     const same = c && this.cfg && c.url === this.cfg.url && c.key === this.cfg.key;
     if (same || (!c && !this.cfg)) return;
+    const oldUrl = this.cfg?.url ?? null;
     this.cfg = c;
     clearTimeout(this.timer);
     this.retry = 0;
     const old = this.ws;
     this.ws = null;
     old?.close(1000, 'hub settings changed');
+    // its close handler ignores a replaced socket: take the old link down here (pages, log following, outbox)
+    if (old && oldUrl) this.target.down(oldUrl, 'hub settings changed');
     if (!c) {
       this.target.off();
       this.saveState();

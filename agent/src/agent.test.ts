@@ -6,6 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { Outbox } from './outbox.js';
 import { cleanHubUrl, readHubConfig, writeHubConfig } from './link.js';
+import { CertCheck, covers } from './certs.js';
+import { parseListen } from './nginx.js';
 
 test('hub addresses are tidied', () => {
   assert.equal(cleanHubUrl('100.64.0.10'), 'ws://100.64.0.10:9600');
@@ -43,9 +45,8 @@ test('readings wait in files while the hub is away, and go when it is back', () 
   o.ack(sent[1].id);
   assert.equal(files(dir).length, 0); // the file is gone once the hub has all of it
   o.ack(sent[2].id);
-  assert.equal(o.stats.acked, 3);
   o.flush();
-  assert.equal(files(dir).length, 0);
+  assert.equal(files(dir).length, 0); // the live batch was acked: nothing goes back into the files
 });
 
 test('what the hub did not ack is kept when the link drops or the agent stops', () => {
@@ -99,4 +100,42 @@ test('the same batch twice in the files is sent once, and the file still goes', 
   o.ack('a');
   assert.equal(files(dir).length, 0);
   o.flush();
+});
+
+test('certificate names: wildcards cover one label', () => {
+  assert.equal(covers('*.example.com', 'a.example.com'), true);
+  assert.equal(covers('*.example.com', 'a.b.example.com'), false);
+  assert.equal(covers('*.example.com', 'example.com'), false);
+  assert.equal(covers('Example.com', 'example.com'), true);
+});
+
+test('nginx listen forms: port, address, IPv6, name, quic, proxy_protocol, unix', () => {
+  assert.deepEqual(parseListen(['443', 'ssl', 'http2']), { port: 443, ssl: true, def: false });
+  assert.deepEqual(parseListen(['10.0.0.5:443', 'ssl']), { port: 443, ssl: true, def: false, addr: '10.0.0.5' });
+  assert.deepEqual(parseListen(['0.0.0.0:80']), { port: 80, ssl: false, def: false });
+  assert.deepEqual(parseListen(['*:8080', 'default_server']), { port: 8080, ssl: false, def: true });
+  assert.deepEqual(parseListen(['[::]:443', 'ssl']), { port: 443, ssl: true, def: false, addr: '::' });
+  assert.deepEqual(parseListen(['[::1]']), { port: 80, ssl: false, def: false, addr: '::1' });
+  assert.deepEqual(parseListen(['localhost:8443', 'ssl']), { port: 8443, ssl: true, def: false, addr: 'localhost' });
+  assert.deepEqual(parseListen(['443', 'quic', 'reuseport']), { port: 443, ssl: true, def: false, udp: true });
+  assert.deepEqual(parseListen(['443', 'ssl', 'proxy_protocol']), { port: 443, ssl: true, def: false, proxy: true });
+  assert.equal(parseListen(['unix:/run/a.sock']).port, 0);
+});
+
+test('certificate probe: refused port, IPv6 wildcard, a PROXY line first', async () => {
+  const net = await import('node:net');
+  // a listener that answers only after a PROXY line: it records the line, then closes (no TLS)
+  const lines: string[] = [];
+  const srv = net.createServer((c) => c.once('data', (d) => (lines.push(String(d).split('\r\n')[0]), c.destroy())));
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as { port: number }).port;
+  const r = await new CertCheck().run([
+    { name: 'a.example.com', port, proxy: true },
+    { name: 'b.example.com', port: 1, addr: '::' },
+  ]);
+  srv.close();
+  assert.match(lines[0] ?? '', new RegExp(`^PROXY TCP4 127\\.0\\.0\\.1 127\\.0\\.0\\.1 1 ${port}$`));
+  assert.ok('error' in r.names['a.example.com']);
+  const b = r.names['b.example.com'];
+  assert.ok('error' in b && /\[::1\]:1|EADDRNOTAVAIL|ENETUNREACH|EAFNOSUPPORT/.test(b.error), JSON.stringify(b));
 });

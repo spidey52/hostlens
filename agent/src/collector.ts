@@ -35,7 +35,7 @@ export interface Svc {
   mode: string; // pm2: fork | cluster; Docker: container | compose <project>
   cwd: string;
   script: string; // pm2: script + args; Docker: image
-  growKbH: number; // RAM climbing steadily since it started: KB per hour (0 = not growing, or not known yet) (0.6.0)
+  growKbH: number; // RAM climbing steadily since it started: KB per hour (0 = not growing, or not known yet)
   growH: number; // ... looked at over this many hours
 }
 
@@ -45,9 +45,9 @@ export interface Host {
   memTotalKb: number;
   memUsedKb: number;
   load1: number;
-  cpu: number; // the whole server busy, 0-100 % of all its CPUs (since 0.5.2)
+  cpu: number; // the whole server busy, 0-100 % of all its CPUs
   uptime: number;
-  diskPct?: number; // the fullest disk, % used as df counts it (since 0.9.0)
+  diskPct?: number; // the fullest disk, % used as df counts it
   diskMount?: string;
 }
 
@@ -92,6 +92,7 @@ export class Collector extends EventEmitter {
   private envPorts = new Map<string, number>(); // pm2 apps with a PORT setting (cluster mode: pm2's daemon holds the socket)
   private dockerKeyById = new Map<string, string>();
   private dockerIdByKey = new Map<string, string>();
+  private dockerFollows = new Map<string, { id: string | null; n: number }>(); // containers pages follow, by key: the id followed
   private timer?: NodeJS.Timeout;
   private growTimer?: NodeJS.Timeout;
   private growth = new Map<string, Growth>();
@@ -128,6 +129,10 @@ export class Collector extends EventEmitter {
     }
   }
 
+  private firstRead!: () => void;
+  /** The first look at pm2, Docker and the system is done (or failed): a snapshot before it would be empty. */
+  readonly ready = new Promise<void>((r) => (this.firstRead = r));
+
   start() {
     const loop = async () => {
       if (this.stopped) return;
@@ -136,6 +141,7 @@ export class Collector extends EventEmitter {
       } catch (e) {
         console.error('[collector]', (e as Error).message);
       }
+      this.firstRead();
       this.timer = setTimeout(loop, this.intervalMs);
     };
     void loop();
@@ -262,6 +268,16 @@ export class Collector extends EventEmitter {
         script: c.image,
       });
     }
+    // a followed container made again (same name, new id): follow the new one from its start
+    for (const [key, f] of this.dockerFollows) {
+      const id = this.dockerIdByKey.get(key);
+      if (!id || id === f.id) continue;
+      for (let i = 0; i < f.n; i++) {
+        if (f.id) docker.follow(f.id, false);
+        docker.follow(id, true, true);
+      }
+      f.id = id;
+    }
     return out;
   }
 
@@ -319,7 +335,15 @@ export class Collector extends EventEmitter {
       if (Object.keys(d).length) patch[key] = d;
     }
     const gone = [...this.services.keys()].filter((k) => !current.has(k));
-    for (const k of gone) this.services.delete(k);
+    for (const k of gone) {
+      // gone for good (its source answered without it): forget its RAM window and log lines too
+      if (this.sources[this.services.get(k)!.source] === 'up') {
+        this.feed.forget(k);
+        this.logs.delete(k);
+        this.logPaths.delete(k);
+      }
+      this.services.delete(k);
+    }
 
     const h: Partial<Host> = {};
     if (Math.abs(host.memUsedKb - this.sentHost.memUsedKb) >= RAM_STEP_KB * 4) h.memUsedKb = host.memUsedKb;
@@ -328,6 +352,7 @@ export class Collector extends EventEmitter {
     if (host.memTotalKb !== this.sentHost.memTotalKb) h.memTotalKb = host.memTotalKb;
     if (host.diskPct !== this.sentHost.diskPct) h.diskPct = host.diskPct;
     if (host.diskMount !== this.sentHost.diskMount) h.diskMount = host.diskMount;
+    if (Math.abs(host.uptime - this.sentHost.uptime) >= 60) h.uptime = host.uptime;
     Object.assign(this.sentHost, h);
 
     if (Object.keys(patch).length || gone.length || Object.keys(h).length) {
@@ -417,7 +442,7 @@ export class Collector extends EventEmitter {
     this.record(svc, event, ts, detail);
   }
 
-  /** restart / reload / stop / start one service, for a signed-in user (only with --actions). Written to the events,
+  /** restart / reload / stop / start one service, for a hub user (only with --actions). Written to the events,
    *  with who asked and whether it worked. The agent's own process may be restarted, not stopped. */
   async act(key: string, kind: string, by: string | null) {
     if (!['restart', 'reload', 'stop', 'start'].includes(kind)) throw new Error(`unknown action ${kind}`);
@@ -443,7 +468,7 @@ export class Collector extends EventEmitter {
       return;
     }
     const self = svc.source === 'docker' ? false : process.env.pm_id !== undefined && Number(process.env.pm_id) === svc.id;
-    if (self && kind === 'stop') throw new Error('this is the Hostlens agent itself: stopping it would end this page. Stop it on the server.');
+    if (self && kind === 'stop') throw new Error('this is the Hostlens agent itself: stopping it would cut this server off from the hub. Stop it on the server.');
     const detail: Record<string, unknown> = { do: kind, by: by ?? '?' };
     try {
       if (svc.source === 'docker') {
@@ -621,10 +646,21 @@ export class Collector extends EventEmitter {
     return owners;
   }
 
-  /** A browser starts (on) or stops following a service's logs. pm2 sends every app's lines anyway; Docker is asked. */
+  /** A browser starts (on) or stops following a service's logs. pm2 sends every app's lines anyway; Docker is asked
+   *  (by key: a container made again under the same name is followed too, see readDocker). */
   follow(svc: string, on: boolean) {
-    const id = this.dockerIdByKey.get(svc);
-    if (id) this.docker?.follow(id, on);
+    if (!this.docker || !svc.startsWith('docker/')) return;
+    const f = this.dockerFollows.get(svc) ?? { id: this.dockerIdByKey.get(svc) ?? null, n: 0 };
+    if (on) {
+      f.n++;
+      this.dockerFollows.set(svc, f);
+      if (f.id) this.docker.follow(f.id, true);
+      return;
+    }
+    if (!this.dockerFollows.has(svc)) return;
+    f.n--;
+    if (f.id) this.docker.follow(f.id, false); // the id it was followed with, even if the name has a new one now
+    if (f.n <= 0) this.dockerFollows.delete(svc);
   }
 
   /** The last `n` lines for a service. Docker: from Docker. pm2: what the agent saw live, topped up from its log files. */

@@ -1,4 +1,4 @@
-// The hub's users and sessions, in Postgres. The same scrypt hashes as the agents, so a user can be carried over.
+// The hub's users and sessions, in Postgres: passwords as scrypt hashes.
 // A browser keeps the session; the hub keeps only its sha256.
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';

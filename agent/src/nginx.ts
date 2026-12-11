@@ -37,6 +37,9 @@ export interface Listen {
   port: number;
   ssl: boolean;
   def: boolean; // default_server
+  addr?: string; // listen 10.0.0.5:443 / [::]:443 / localhost:443: only on that address ('::' all IPv6 addresses)
+  udp?: boolean; // quic only (HTTP/3): not reachable over TCP
+  proxy?: boolean; // proxy_protocol: a connection must start with a PROXY line
 }
 
 export interface Site {
@@ -46,6 +49,7 @@ export interface Site {
   line: number;
   locations: Location[];
   accessLog: string[]; // the files this server writes to (inherited from http when it sets none)
+  cert: string | null; // ssl_certificate (inherited from http when it sets none)
 }
 
 export interface LogFile {
@@ -264,10 +268,31 @@ const short = (s: string) => {
 
 const isLocal = (host: string, local: Set<string>) => host.startsWith('127.') || local.has(host.replace(/^\[|\]$/g, ''));
 
-function parseListen(args: string[]): Listen {
+/** listen 443 ssl / 10.0.0.5:443 / [::]:443 / [::1] / localhost:8443 / *:80 / unix:/run/x.sock */
+export function parseListen(args: string[]): Listen {
   const a = args[0] ?? '80';
-  const m = /:(\d+)$/.exec(a) ?? /^(\d+)$/.exec(a);
-  return { port: m ? Number(m[1]) : a.startsWith('unix:') ? 0 : 80, ssl: args.includes('ssl') || args.includes('quic'), def: args.includes('default_server') || args.includes('default') };
+  const ssl = args.includes('ssl');
+  const quic = args.includes('quic');
+  let host = '';
+  let port = 80;
+  if (a.startsWith('unix:')) port = 0;
+  else if (/^\d+$/.test(a)) port = Number(a);
+  else {
+    const m = /^\[([^\]]+)\](?::(\d+))?$/.exec(a) ?? /^([^:]+)(?::(\d+))?$/.exec(a);
+    if (m) {
+      host = m[1];
+      if (m[2]) port = Number(m[2]);
+    }
+  }
+  const addr = host && host !== '*' && host !== '0.0.0.0' ? host : '';
+  return {
+    port,
+    ssl: ssl || quic,
+    def: args.includes('default_server') || args.includes('default'),
+    ...(addr ? { addr } : {}),
+    ...(quic && !ssl ? { udp: true } : {}),
+    ...(args.includes('proxy_protocol') ? { proxy: true } : {}),
+  };
 }
 
 interface Ports {
@@ -301,6 +326,7 @@ function sitesOf(tree: Directive[], ports: Ports): Site[] {
   for (const d of http) if (d.name === 'upstream' && d.args[0]) upstreams.set(d.args[0], (d.block ?? []).filter((s) => s.name === 'server' && s.args[0]).map((s) => s.args[0]));
   const logsIn = (list: Directive[]) => list.filter((d) => d.name === 'access_log' && d.args[0] && d.args[0] !== 'off').map((d) => d.args[0]);
   const httpLogs = logsIn(http);
+  const httpCert = http.find((x) => x.name === 'ssl_certificate')?.args[0] ?? null;
 
   const locations = (list: Directive[], out: Location[], serverLevel: boolean) => {
     // what the block itself does (proxy / return / root), then its nested locations
@@ -345,13 +371,19 @@ function sitesOf(tree: Directive[], ports: Ports): Site[] {
       const names = b.filter((x) => x.name === 'server_name').flatMap((x) => x.args);
       const listen: Listen[] = [];
       for (const l of b.filter((x) => x.name === 'listen').map((x) => parseListen(x.args))) {
-        const same = listen.find((x) => x.port === l.port && x.ssl === l.ssl);
-        if (same) same.def ||= l.def;
-        else listen.push(l);
+        const same = listen.find((x) => x.port === l.port && x.ssl === l.ssl && !x.udp === !l.udp);
+        if (!same) listen.push(l);
+        else {
+          // listen 443 ssl and listen [::]:443 ssl: one port; probed where it is easiest to reach
+          same.def ||= l.def;
+          if (!l.addr) delete same.addr;
+          if (!l.proxy) delete same.proxy;
+        }
       }
       if (!listen.length) listen.push({ port: 80, ssl: false, def: false });
       const own = [...logsIn(b), ...b.filter((x) => x.name === 'location').flatMap((x) => logsIn(x.block ?? []))];
-      return { names: names.length ? names : ['_'], listen, file: d.file, line: d.line, locations: locations(b, [], true), accessLog: own.length ? [...new Set(own)] : httpLogs };
+      const cert = b.find((x) => x.name === 'ssl_certificate')?.args[0] ?? httpCert;
+      return { names: names.length ? names : ['_'], listen, file: d.file, line: d.line, locations: locations(b, [], true), accessLog: own.length ? [...new Set(own)] : httpLogs, cert };
     });
 }
 

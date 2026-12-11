@@ -8,7 +8,7 @@ import { can, type Agent, type Disk, type DisksReply, type DockerDf, type Folder
 import { useAgent } from './ServerView';
 import { Fill } from './DashboardPage';
 import { TimeChart, type Pt } from './TimeChart';
-import { setParams, useParam } from './url';
+import { go, useParam } from './url';
 import { TableFooter, Total, usePaged } from './TableFooter';
 import { fmtDur, fmtKb } from './format';
 
@@ -47,7 +47,7 @@ export function StoragePage({ agent }: { agent: Agent }) {
     return () => clearInterval(t);
   }, [agent, open]);
 
-  if (agent.hello && !agent.hello.storage) return <Text c="dimmed">This server's agent is older than 0.9.0: update it to see its disks.</Text>;
+  if (agent.hello && !agent.hello.storage) return <Text c="dimmed">This server has not sent its disks yet: its agent has not connected to the hub.</Text>;
 
   const disks = data?.disks ?? [];
   const biggest = [...disks].sort((a, b) => b.totalKb - a.totalKb)[0];
@@ -265,7 +265,7 @@ function Folders({ agent }: { agent: Agent }) {
   const sort: FolderSort = (['size', 'day', 'week'] as const).includes(sortParam as FolderSort) ? (sortParam as FolderSort) : 'size';
   const [q, setQ] = useParam('fq');
   const open = agent.state === 'open';
-  const files = agent.hello?.files;
+  const files = !!agent.hello?.files && can(agent, 'operator'); // the file browser is for operators and admins
 
   const load = () =>
     agent
@@ -385,7 +385,7 @@ function Folders({ agent }: { agent: Agent }) {
                   <Table.Tr key={r.path}>
                     <Table.Td className="mono fold-path" title={r.path}>
                       {files ? (
-                        <Anchor component="button" size="sm" className="mono" ta="left" maw="100%" truncate="end" onClick={() => setParams({ page: 'files', fpath: r.path, ffile: null, disk: null, drange: null, fsort: null, fq: null }, true)}>
+                        <Anchor component="button" size="sm" className="mono" ta="left" maw="100%" truncate="end" onClick={() => go({ page: 'files', fpath: r.path })}>
                           {short(r.path)}
                         </Anchor>
                       ) : (

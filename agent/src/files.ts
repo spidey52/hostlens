@@ -1,7 +1,7 @@
 // The file browser: read only, and off unless the agent is started with --files <folders> (e.g. --files / for the
 // whole server). It sees what the agent's own user may read. Never shown, whatever the folder: files that usually hold
 // secrets (.env, keys and certificates, ~/.ssh, cloud and registry credentials, shell histories, pm2's dump of every
-// app's environment) and this agent's own users and sessions; /proc, /sys and /dev are left out (a process's
+// app's environment) and this agent's own data folder (hub key, buffer, app settings); /proc, /sys and /dev are left out (a process's
 // environment is readable there). Text previews have passwords and tokens masked; a download is the file as it is.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -66,11 +66,23 @@ const ownerName = (uid: number) => {
   return owners.get(uid) ?? String(uid);
 };
 
+/** The real path (links resolved), or the path as given when it cannot be resolved. */
+const realOr = (p: string) => {
+  try {
+    return fs.realpathSync(path.resolve(p));
+  } catch {
+    return path.resolve(p);
+  }
+};
+
 export class Files {
   private roots: string[];
+  private hidden: string[];
 
-  constructor(roots: string[], private hidden: string[], private prep: (line: string) => string) {
-    this.roots = roots.map((r) => fs.realpathSync(path.resolve(r)));
+  constructor(roots: string[], hidden: string[], private prep: (line: string) => string) {
+    // real paths on both sides: a data folder or root reached through a link is still matched
+    this.roots = roots.map(realOr);
+    this.hidden = hidden.map(realOr);
   }
 
   get rootList() {
@@ -78,7 +90,7 @@ export class Files {
   }
 
   /** The real path, if the browser may look at it: inside a root, not off limits, no secret name on the way. */
-  private check(p: unknown, forOpen: boolean): string {
+  private check(p: unknown): string {
     if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error('give a full path');
     let real: string;
     try {
@@ -89,18 +101,15 @@ export class Files {
     const inside = (root: string) => real === root || real.startsWith(root === '/' ? '/' : `${root}/`);
     if (!this.roots.some(inside)) throw new Error(`outside the folders this agent shows (${this.roots.join(', ')})`);
     if (OFF_LIMITS.some((o) => real === o || real.startsWith(`${o}/`))) throw new Error(`${real} is not shown (process and device files)`);
-    if (this.hidden.some((h) => real === h || real.startsWith(`${h}/`))) throw new Error("the agent's own users and sessions are not shown");
+    if (this.hidden.some((h) => real === h || real.startsWith(`${h}/`))) throw new Error("the agent's own data folder is not shown (hub key, buffer, app settings)");
     const parts = real.split('/').filter(Boolean);
-    const last = forOpen ? parts.length : parts.length - 1;
-    for (let i = 0; i < parts.length; i++) {
-      if (i < last && SECRET_DIRS.has(parts[i])) throw new Error(`not shown: ${parts[i]} may hold secrets`);
-    }
-    if (forOpen && isSecretName(parts[parts.length - 1] ?? '')) throw new Error('not shown: this file may hold secrets');
+    for (const part of parts) if (SECRET_DIRS.has(part)) throw new Error(`not shown: ${part} may hold secrets`);
+    if (isSecretName(parts[parts.length - 1] ?? '')) throw new Error('not shown: this file may hold secrets');
     return real;
   }
 
   ls(p: unknown) {
-    const dir = this.check(p, true);
+    const dir = this.check(p);
     const st = fs.statSync(dir);
     if (!st.isDirectory()) throw new Error('not a folder');
     let names: fs.Dirent[];
@@ -130,7 +139,8 @@ export class Files {
           } catch {}
         }
       } catch {}
-      if (OFF_LIMITS.includes(full) || this.hidden.some((h) => full === h || full.startsWith(`${h}/`)) || isSecretName(d.name)) e.secret = true;
+      const real = e.type === 'link' ? realOr(full) : full; // a link to the data folder is marked too
+      if (OFF_LIMITS.includes(full) || this.hidden.some((h) => real === h || real.startsWith(`${h}/`)) || isSecretName(d.name)) e.secret = true;
       else {
         try {
           fs.accessSync(full, fs.constants.R_OK);
@@ -145,7 +155,7 @@ export class Files {
 
   /** A file to look at: text (masked; its first 512 KB, or its last with tail), an image, or "binary". */
   read(p: unknown, tail = false) {
-    const file = this.check(p, true);
+    const file = this.check(p);
     const st = fs.statSync(file);
     if (st.isDirectory()) throw new Error('a folder');
     if (!st.isFile()) throw new Error('not a regular file');
@@ -176,7 +186,7 @@ export class Files {
   }
 
   download(p: unknown) {
-    const file = this.check(p, true);
+    const file = this.check(p);
     const st = fs.statSync(file);
     if (!st.isFile()) throw new Error('not a file');
     if (st.size > MAX_DOWNLOAD) throw new Error(`larger than ${MAX_DOWNLOAD >> 20} MB: too big to download through the browser`);
@@ -186,7 +196,7 @@ export class Files {
   }
 
   async size(p: unknown) {
-    const dir = this.check(p, true);
+    const dir = this.check(p);
     return { path: dir, ...(await folderSize(dir)) };
   }
 }

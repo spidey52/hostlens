@@ -14,16 +14,5 @@ export const serverUrl = (id: string) => `${HUB_URL}/agent/${id}`;
 
 const SESSION = 'hostlens.session';
 
-// Older pages kept settings under "pm2-lens.*": carry them over once.
-for (let i = localStorage.length - 1; i >= 0; i--) {
-  const k = localStorage.key(i);
-  if (!k?.startsWith('pm2-lens.')) continue;
-  const to = `hostlens.${k.slice('pm2-lens.'.length)}`;
-  if (localStorage.getItem(to) === null) localStorage.setItem(to, localStorage.getItem(k)!);
-  localStorage.removeItem(k);
-}
-// the list of saved servers and hubs from before: the page belongs to one hub now
-localStorage.removeItem('hostlens.servers');
-
 export const loadSession = () => localStorage.getItem(SESSION);
 export const saveSession = (s: string | null) => (s ? localStorage.setItem(SESSION, s) : localStorage.removeItem(SESSION));

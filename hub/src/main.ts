@@ -110,7 +110,7 @@ async function main() {
       console.log(list.map((s) => `${s.name.padEnd(24)} ${s.lastSeen ? `last seen ${new Date(s.lastSeen).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'never connected'}`).join('\n') || '(no servers: hostlens-hub join-token shows how to join one)');
     } else if (sub === 'remove') {
       if (!a2 || !(await fleet.remove(a2))) throw new Error(`no server ${a2 ?? ''} on this hub`);
-      console.log(`removed ${a2} and the history copied from it`);
+      console.log(`removed ${a2} and its history`);
     } else throw new Error(USAGE);
     process.exit(0);
   }
@@ -156,8 +156,8 @@ async function main() {
   const origins = (process.env.HUB_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const uiDir = process.env.HUB_UI_DIR ?? null;
   await startServer({ host, port, origins, uiDir, trustProxy: process.env.HUB_TRUST_PROXY, version: VERSION, name: process.env.HUB_NAME || os.hostname(), publicUrl: process.env.HUB_PUBLIC_URL || null, auth, fleet, store, alerter });
-  setInterval(() => void store.sweep().then(() => auth.sweep()), 3_600_000).unref();
-  void store.sweep();
+  setInterval(() => void store.sweep().then(() => auth.sweep()).catch((e: Error) => console.error('[sweep]', e.message)), 3_600_000).unref();
+  store.sweep().catch((e: Error) => console.error('[sweep]', e.message));
   const users = await auth.count();
   console.log(`hostlens hub ${VERSION} on ${host}:${port}
 servers     ${fleet.live.size}
@@ -172,6 +172,9 @@ servers join    with the join command: Add a server on the page, or hostlens-hub
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }
+
+// a promise nobody caught (a database blip, most likely): say so and keep running
+process.on('unhandledRejection', (e) => console.error('[unhandled]', e instanceof Error ? e.message : e));
 
 main().catch((e) => {
   console.error((e as Error).message);

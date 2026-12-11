@@ -471,8 +471,9 @@ export class Docker extends EventEmitter {
     });
   }
 
-  /** Follow a container's new log lines while someone watches it (counted: two browsers, one stream). */
-  follow(id: string, on: boolean) {
+  /** Follow a container's new log lines while someone watches it (counted: two browsers, one stream).
+   *  fromStart: from the container's start (one just made again), not from now. */
+  follow(id: string, on: boolean, fromStart = false) {
     const f = this.following.get(id) ?? { n: 0 };
     f.n += on ? 1 : -1;
     if (f.n <= 0) {
@@ -481,7 +482,7 @@ export class Docker extends EventEmitter {
       return;
     }
     this.following.set(id, f);
-    this.openFollow(id);
+    this.openFollow(id, fromStart);
   }
 
   /** Open the stream for a watched container if it runs and has none (Docker ends it when the container stops). */

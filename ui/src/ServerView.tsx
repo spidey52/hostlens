@@ -1,17 +1,19 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useSelector } from '@tanstack/react-store';
 import { Alert, Badge, Box, Button, CloseButton, Group, Kbd, Paper, Progress, SegmentedControl, Table, Text, TextInput, Tooltip, UnstyledButton, ActionIcon } from '@mantine/core';
 import { IconAlertTriangle, IconArrowDown, IconArrowUp, IconSearch, IconTrendingUp, IconBrandDocker, IconCircleCheck, IconCircleX, IconPlayerPause, IconTerminal2, IconServerCog, IconCpu, IconAdjustments } from '@tabler/icons-react';
-import { Agent, can, type Svc } from './agent';
+import { can, type Agent, type Svc } from './agent';
 import { WatchDialog } from './WatchDialog';
 import { NewServiceButton } from './AppSettings';
 import { fmtCpu, fmtDur, fmtMem, fmtRate, fmtTime } from './format';
 import { Sparkline } from './TimeChart';
 import { ServiceDetail } from './ServiceDetail';
-import { setParams, useParam } from './url';
+import { go, useParam } from './url';
 import { TableFooter, Total, usePaged } from './TableFooter';
 
+/** Redraw when this connection changes (its state, services, host, ...). */
 export const useAgent = (agent: Agent) => {
-  useSyncExternalStore(agent.subscribe, () => agent.version);
+  useSelector(agent.changes);
   return agent;
 };
 
@@ -26,7 +28,7 @@ const useNow = (ms = 1000) => {
 
 /** A container's name without the "docker/" its key carries; a pm2 app's key (with [id] when names repeat). */
 export const svcName = (s: Svc) => (s.source === 'docker' || s.source === 'systemd' || s.source === 'proc' ? s.name : s.key);
-export const isPm2 = (s: Svc) => !s.source || s.source === 'pm2';
+export const isPm2 = (s: Svc) => s.source === 'pm2';
 
 export function SourceIcon({ source }: { source?: string }) {
   return (
@@ -61,44 +63,6 @@ export function StatusBadge({ status }: { status: string }) {
 
 type SortKey = 'name' | 'ramKb' | 'cpu' | 'restarts' | 'startedAt';
 const SORT_KEYS: SortKey[] = ['name', 'ramKb', 'cpu', 'restarts', 'startedAt'];
-
-/** A password typed on the sign-in screen: `n` changes with each try. In memory only, never saved. */
-export interface Login {
-  user: string;
-  password: string;
-  n: number;
-}
-
-/**
- * The connection to the hub, or to one of its servers through it (null: none). Opened in an effect (React dev mode
- * mounts twice: never reuse a closed one). With a session it signs in with it; without, with the typed password.
- */
-export function useConnection(url: string | null, session: string | null, login: Login | null, onSession: (session: string | undefined, user?: string) => void) {
-  const [agent, setAgent] = useState<Agent | null>(null);
-  const live = useRef<Agent | null>(null);
-  const sessionRef = useRef(onSession);
-  sessionRef.current = onSession;
-  useEffect(() => () => live.current?.close(), []);
-  useEffect(() => {
-    const cur = live.current;
-    if (!url) {
-      cur?.close();
-      live.current = null;
-      setAgent(null);
-      return;
-    }
-    // the session this connection just got (after a password): keep the connection
-    if (cur && !cur.isClosed && cur.url === url && session && cur.session === session) return;
-    cur?.close();
-    const a = new Agent(url, session ? { session } : login ? { user: login.user, password: login.password } : {}, {
-      session: (s: string | undefined, user?: string) => sessionRef.current(s, user),
-    });
-    live.current = a;
-    setAgent(a);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, session, login?.n]);
-  return agent && agent.url === url ? agent : null;
-}
 
 const offline = (agent: Agent) => agent.state === 'open' && agent.hello?.link?.up === false;
 export const stateLabel = (agent: Agent) =>
@@ -216,16 +180,14 @@ export function HostSummary({ agent, onHost }: { agent: Agent; onHost: () => voi
       </UnstyledButton>
       {item(ours('Services RAM'), <>{fmtMem(svcRam)} {dim(pct((svcRam / host.memTotalKb) * 100))}</>, undefined, 'All pm2 apps and containers together (whole process trees), and their share of the server\'s RAM')}
       <div className="sum-sep" />
-      {host.cpu !== undefined && (
-        <UnstyledButton onClick={onHost} title="Server RAM and CPU over time">
-          {item('CPU', <>{pct(host.cpu)} {dim(`of ${host.cpus} CPUs`)}</>, <ShareBar part={svcCpu} whole={host.cpu} max={100} warn={host.cpu > 90} />)}
-        </UnstyledButton>
-      )}
+      <UnstyledButton onClick={onHost} title="Server RAM and CPU over time">
+        {item('CPU', <>{pct(host.cpu)} {dim(`of ${host.cpus} CPUs`)}</>, <ShareBar part={svcCpu} whole={host.cpu} max={100} warn={host.cpu > 90} />)}
+      </UnstyledButton>
       {item(ours('Services CPU'), pct(svcCpu), undefined, 'All pm2 apps and containers together, as a share of all the server\'s CPUs')}
       {host.diskPct !== undefined && (
         <>
           <div className="sum-sep" />
-          <UnstyledButton onClick={() => setParams({ page: 'storage', svc: null, tab: null, range: null, logq: null, stream: null }, true)} title={`The fullest disk, ${host.diskMount}: open Storage`}>
+          <UnstyledButton onClick={() => go({ page: 'storage' })} title={`The fullest disk, ${host.diskMount}: open Storage`}>
             {item('Disk', <Text span inherit c={host.diskPct >= 95 ? 'red' : host.diskPct >= 85 ? 'orange' : undefined}>{pct(host.diskPct)} {dim(host.diskMount)}</Text>, <ShareBar part={0} whole={host.diskPct} max={100} warn={host.diskPct >= 90} />)}
           </UnstyledButton>
         </>
@@ -271,7 +233,6 @@ export function ServicesPage({ agent, detail, setDetail }: { agent: Agent; detai
   const [watchOpen, setWatchOpen] = useState(false);
   const all = Object.values(agent.services);
   const hasPm2 = all.some(isPm2) || agent.sources.pm2 !== 'off';
-  const hasDocker = all.some((r) => r.source === 'docker');
   const count = { pm2: all.filter(isPm2).length, docker: all.filter((s) => s.source === 'docker').length, systemd: all.filter((s) => s.source === 'systemd').length, proc: all.filter((s) => s.source === 'proc').length };
   const kinds = Object.values(count).filter(Boolean).length;
   const needle = q.trim().toLowerCase();
@@ -351,7 +312,7 @@ export function ServicesPage({ agent, detail, setDetail }: { agent: Agent; detai
             title="Name, image, folder or status"
           />
           <NewServiceButton agent={agent} />
-          {agent.sources.systemd !== undefined && can(agent, 'operator') && (
+          {!!agent.sources.systemd && agent.sources.systemd !== 'off' && can(agent, 'operator') && (
             <Tooltip label="systemd services and processes this server shows">
               <ActionIcon variant="default" size={30} onClick={() => setWatchOpen(true)} aria-label="What this server shows">
                 <IconAdjustments size={16} />

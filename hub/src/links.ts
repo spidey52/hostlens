@@ -12,8 +12,10 @@
 //                  {t:"close", ch}                 that browser left (stop its log following)
 // The hub keeps each server's live state, so a page opens at once and still shows the last state when the server
 // is down; everything stored is the hub's alone (the agents keep nothing).
+// Close codes to an agent: 4001 send the key first, 4005 key or join refused (or server removed), 4009 another agent
+// took the key. To a server's pages: 4010 that server was removed (server.ts lists the others).
 import crypto from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { WebSocket } from 'ws';
 import type { Role } from './auth.js';
 import { sha } from './auth.js';
@@ -30,8 +32,7 @@ const DEAD = 32 << 20;
 
 export interface Channel {
   ch: number;
-  user: string;
-  role: Role;
+  who: { user: string; role: Role }; // the page's own sign-in (server.ts): a new role or name counts at once
   ws: WebSocket;
   logs: string | null;
 }
@@ -51,6 +52,7 @@ export interface Live {
   stateTs: number;
   channels: Map<number, Channel>;
   waits: Map<number, (m: any) => void>;
+  held: unknown[] | null; // requests for an agent that just connected, sent once it is told it is linked
   nextId: number;
   ingest: Promise<unknown>; // its batches are stored one after the other
   stored: number | null; // the last batch stored
@@ -61,7 +63,14 @@ export interface Live {
 }
 
 /** Answers worth keeping for when the server is offline (they change slowly). */
-const KEEP_LAST = new Set(['disks', 'docker-df', 'nginx', 'nginx-dns']);
+const KEEP_LAST = new Set(['disks', 'docker-df', 'nginx', 'nginx-dns', 'nginx-certs']);
+
+/** A WebSocket close reason: at most 123 bytes (a longer one makes close() throw), cut on a whole character. */
+export function closeReason(text: string) {
+  let r = text;
+  while (Buffer.byteLength(r) > 120) r = r.slice(0, -1);
+  return r;
+}
 
 export const send = (ws: WebSocket, msg: unknown) => {
   if (ws.readyState !== ws.OPEN) return;
@@ -111,6 +120,7 @@ export class Fleet {
       stateTs: st?.ts ?? 0,
       channels: this.live.get(r.id)?.channels ?? new Map(),
       waits: new Map(),
+      held: null,
       nextId: 1,
       ingest: Promise.resolve(),
       stored: null,
@@ -167,8 +177,8 @@ export class Fleet {
     if (!r) return false;
     const l = this.live.get(r.id);
     l?.ws?.close(4005, 'removed from the hub');
-    for (const c of l?.channels.values() ?? []) c.ws.close(4004, 'that server was removed from the hub');
-    await this.db.delete(servers).where(eq(servers.id, r.id)); // its copied history goes with it
+    for (const c of l?.channels.values() ?? []) c.ws.close(4010, 'server removed');
+    await this.db.delete(servers).where(eq(servers.id, r.id)); // its history goes with it
     this.live.delete(r.id);
     this.onChange?.();
     return true;
@@ -202,28 +212,34 @@ export class Fleet {
           send(ws, { t: 'joined', key: r.key, name: r.server.name, server: r.server.id, hub: this.hubName });
           return setTimeout(() => ws.close(1000), 1000);
         } catch (e) {
-          return setTimeout(() => ws.close(4005, (e as Error).message.slice(0, 120)), 1000);
+          return setTimeout(() => ws.close(4005, closeReason((e as Error).message)), 1000);
         }
       }
       if (m?.t !== 'link' || typeof m.key !== 'string') return ws.close(4001, 'send the key first');
-      const [r] = await this.db.select().from(servers).where(eq(servers.keyHash, sha(m.key)));
+      let r: typeof servers.$inferSelect | undefined;
+      try {
+        [r] = await this.db.select().from(servers).where(eq(servers.keyHash, sha(m.key)));
+      } catch (e) {
+        console.error(`[link] looking up a key: ${(e as Error).message}`);
+        return ws.close(1011, 'the hub cannot reach its database');
+      }
       if (!r) return setTimeout(() => ws.close(4005, 'this hub does not know that key (hostlens hub join again with a new one)'), 1000);
-      let l = this.live.get(r.id) ?? this.track(r);
+      if (ws.readyState !== ws.OPEN) return; // it left while the key was looked up
+      const l = this.live.get(r.id) ?? this.track(r);
       if (l.ws && l.ws !== ws) l.ws.close(4009, 'another agent connected with the same key');
       l.ws = ws;
+      l.held = []; // until 'linked' is sent the agent drops requests: hold them
       l.up = true;
       l.since = Date.now();
       l.error = null;
       l.lastSeen = Date.now();
       console.log(`[link] ${l.name} up (agent ${m.version ?? '?'}, ${ip})`);
-      const since = await this.store.requestsSince(l.id).catch(() => null);
-      send(ws, { t: 'linked', server: l.name, hub: this.hubName, requestsImported: since?.imported ?? null, foldersDay: await this.store.foldersDay(l.id).catch(() => null) });
-      // (a Drizzle query runs only when awaited or then'd: never `void` one)
-      this.db.update(servers).set({ lastSeen: Date.now(), agentVersion: String(m.version ?? '') }).where(eq(servers.id, l.id)).catch((e: Error) => console.error(`[link] ${l.name}: saving its version: ${e.message}`));
+      // the handlers first: a link that drops during the awaits below still marks the server down
       ws.on('message', (data) => this.fromAgent(l, data));
       ws.on('close', (code, reason) => {
         if (l.ws !== ws) return;
         l.ws = null;
+        l.held = null;
         l.up = false;
         l.since = Date.now();
         l.error = String(reason || '') || (code === 1006 ? 'the link dropped' : `closed (${code})`);
@@ -238,8 +254,16 @@ export class Fleet {
       // ping both ways: a link through NAT that went quiet is noticed within a minute
       const ping = setInterval(() => (ws.readyState === ws.OPEN ? ws.ping() : clearInterval(ping)), 30_000);
       ws.on('close', () => clearInterval(ping));
+      const since = await this.store.requestsSince(l.id).catch(() => null);
+      const foldersDay = await this.store.foldersDay(l.id).catch(() => null);
+      if (l.ws !== ws) return; // dropped (or replaced) meanwhile: the close handler did the rest
+      send(ws, { t: 'linked', server: l.name, hub: this.hubName, requestsImported: since?.imported ?? null, foldersDay });
+      for (const h of l.held ?? []) send(ws, h);
+      l.held = null;
+      // (a Drizzle query runs only when awaited or then'd: never `void` one)
+      this.db.update(servers).set({ lastSeen: Date.now(), agentVersion: String(m.version ?? '') }).where(eq(servers.id, l.id)).catch((e: Error) => console.error(`[link] ${l.name}: saving its version: ${e.message}`));
       // browsers already looking at this server: resume them (their log following too)
-      for (const c of l.channels.values()) if (c.logs) send(ws, { t: 'req', ch: c.ch, user: c.user, role: c.role, m: { t: 'logs', svc: c.logs } });
+      for (const c of l.channels.values()) if (c.logs) send(ws, { t: 'req', ch: c.ch, user: c.who.user, role: c.who.role, m: { t: 'logs', svc: c.logs } });
       this.onChange?.();
     });
   }
@@ -336,7 +360,6 @@ export class Fleet {
         const c = l.channels.get(m.ch);
         if (!c) return;
         if (m.m?.t === 'log' && c.ws.bufferedAmount > SLOW) return;
-        if (m.m?.t === 'role') c.role = m.m.role;
         return send(c.ws, m.m);
       }
     }
@@ -353,7 +376,7 @@ export class Fleet {
       const id = l.nextId++;
       const t = setTimeout(() => (l.waits.delete(id), resolve(null)), ms);
       l.waits.set(id, (r) => (clearTimeout(t), resolve(r)));
-      send(l.ws, { t: 'req', ch: 0, user: 'hub', role: 'admin', m: { ...m, id } });
+      this.toAgent(l, { t: 'req', ch: 0, user: 'hub', role: 'admin', m: { ...m, id } });
     });
   }
 
@@ -365,14 +388,14 @@ export class Fleet {
     const k = this.store.keep;
     const history = { since: null, keepRawDays: k.rawDays, keepDays: k.days, keepHourlyDays: k.hourlyDays, keepDailyDays: k.dailyDays };
     const storage = info.storage ? { ...info.storage, keepRawDays: k.rawDays, keepDays: k.days } : info.storage;
-    return { ...info, history, storage, t: 'hello', user: c.user, role: c.role, via: 'hub', link: { up: l.up, since: l.since, error: l.error, stateTs: l.stateTs } };
+    return { ...info, history, storage, t: 'hello', user: c.who.user, role: c.who.role, via: 'hub', link: { up: l.up, since: l.since, error: l.error, stateTs: l.stateTs } };
   }
   snap(l: Live) {
     return JSON.stringify({ t: 'snap', ts: l.stateTs, s: l.services, host: l.host, pm2: l.sources.pm2 ?? 'off', sources: l.sources });
   }
 
-  open(l: Live, ws: WebSocket, user: string, role: Role): Channel {
-    const c: Channel = { ch: this.nextCh++, user, role, ws, logs: null };
+  open(l: Live, ws: WebSocket, who: Channel['who']): Channel {
+    const c: Channel = { ch: this.nextCh++, who, ws, logs: null };
     l.channels.set(c.ch, c);
     send(ws, this.hello(l, c));
     send(ws, this.snap(l));
@@ -388,18 +411,13 @@ export class Fleet {
   forward(l: Live, c: Channel, m: any) {
     if (!l.ws || !l.up) return false;
     if (m?.t === 'logs') c.logs = typeof m.svc === 'string' ? m.svc : null;
-    send(l.ws, { t: 'req', ch: c.ch, user: c.user, role: c.role, m });
+    this.toAgent(l, { t: 'req', ch: c.ch, user: c.who.user, role: c.who.role, m });
     return true;
   }
 
-  /** The role of a hub user changed: tell their open pages, and use it from now on. */
-  setRole(user: string, role: Role) {
-    for (const l of this.live.values())
-      for (const c of l.channels.values())
-        if (c.user === user && c.role !== role) {
-          c.role = role;
-          send(c.ws, { t: 'role', role });
-        }
+  private toAgent(l: Live, m: unknown) {
+    if (l.held) l.held.push(m);
+    else if (l.ws) send(l.ws, m);
   }
 
   private async saveState(l: Live) {
@@ -417,7 +435,7 @@ export class Fleet {
     for (const [id, l] of this.live)
       if (!ids.has(id)) {
         l.ws?.close(4005, 'removed from the hub');
-        for (const c of l.channels.values()) c.ws.close(4004, 'that server was removed from the hub');
+        for (const c of l.channels.values()) c.ws.close(4010, 'server removed');
         this.live.delete(id);
         this.onChange?.();
       }
@@ -445,10 +463,5 @@ export class Fleet {
           viewers: l.channels.size,
         };
       });
-  }
-
-  async counts() {
-    const r = await this.db.execute(sql`SELECT (SELECT COUNT(*) FROM servers)::int AS servers`);
-    return r.rows[0] as { servers: number };
   }
 }

@@ -1,8 +1,10 @@
 // What needs a look on a server (or on a hub, across its servers): the alerts behind the bell and the Dashboard.
 // Live data (services, the server's RAM/CPU) comes with every update; the slower things (disks, nginx, DNS, request
 // errors, unused domains) are asked for every few minutes while the page is open. Nothing here changes anything.
-import type { Agent, DisksReply, NginxDns, NginxSummary, RequestsReply, UnusedReply } from './agent';
-import { notHere, dnsOf, rowsOf } from './NginxPage';
+import { createStore, useSelector } from '@tanstack/react-store';
+import { useEffect } from 'react';
+import type { Agent, DisksReply, NginxCerts, NginxDns, NginxSummary, RequestsReply, UnusedReply } from './agent';
+import { certOf, notHere, dnsOf, rowsOf } from './NginxParts';
 
 export type Level = 'critical' | 'warning' | 'info';
 export interface Alert {
@@ -26,6 +28,7 @@ export interface Slow {
   disks?: DisksReply;
   nginx?: NginxSummary;
   dns?: NginxDns;
+  certs?: NginxCerts;
   req1h?: RequestsReply;
   req24h?: RequestsReply;
   unused?: UnusedReply;
@@ -39,7 +42,8 @@ export class Insights {
   private seenAt = new Map<string, number>(); // a dismissed alert, last time its cause was there
   private all: Alert[] = [];
   version = 0;
-  private listeners = new Set<() => void>();
+  /** Bumped when the alerts or the slow data change: read it with useInsights. */
+  readonly changes = createStore(0);
   private timers: number[] = [];
   private unsub?: () => void;
   private last = '';
@@ -85,23 +89,22 @@ export class Insights {
     this.hidden = this.all.filter((a) => this.dismissed.has(a.id));
     if (force) {
       this.version++;
-      for (const fn of this.listeners) fn();
+      this.changes.setState(() => this.version);
     }
   }
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    if (!this.started) this.start();
-    return () => {
-      this.listeners.delete(fn);
-    };
-  };
+  /** Someone looks (the bell, the Dashboard): the slow data starts being fetched, once. */
+  use() {
+    if (!this.started && !this.agent.isClosed) this.start();
+  }
 
   private start() {
     this.started = true;
     const runs: (() => void)[] = [];
     let wasOpen = false;
     this.unsub = this.agent.subscribe(() => {
+      // a connection that was closed (another server picked): stop asking
+      if (this.agent.isClosed) return this.stop();
       // a connection that opens (or opens again) fetches the slow data at once
       const open = this.agent.state === 'open' && !!this.agent.hello;
       if (open && !wasOpen) runs.forEach((run) => run());
@@ -131,6 +134,7 @@ export class Insights {
       if (!a.hello?.nginx) return;
       this.slow.nginx = await a.nginx();
       this.slow.dns = await a.nginxDns();
+      this.slow.certs = await a.nginxCerts().catch(() => undefined); // agents before 0.1.1 cannot
     });
     every(30 * MIN, async () => {
       if (a.hello?.requests) this.slow.unused = await a.requestsUnused(30);
@@ -161,7 +165,7 @@ export class Insights {
     // the slow data needs a few minutes on a fresh page: forget dismissals only once it has all come in once
     this.apply(false);
     this.version++;
-    for (const fn of this.listeners) fn();
+    this.changes.setState(() => this.version);
   }
 }
 
@@ -171,6 +175,15 @@ export const insightsOf = (agent: Agent) => {
   if (!i) cache.set(agent, (i = new Insights(agent)));
   return i;
 };
+
+const NONE = createStore(0);
+/** The alerts and slow data of a connection, redrawn when they change (and fetched from the first use on). */
+export function useInsights(agent: Agent | null) {
+  const ins = agent ? insightsOf(agent) : null;
+  useEffect(() => ins?.use(), [ins]);
+  useSelector(ins?.changes ?? NONE);
+  return ins;
+}
 
 function serverAlerts(a: Agent, slow: Slow): Alert[] {
   const out: Alert[] = [];
@@ -219,7 +232,17 @@ function serverAlerts(a: Agent, slow: Slow): Alert[] {
   if (slow.nginx) {
     const rows = rowsOf(slow.nginx.sites);
     for (const r of rows.filter((r) => r.down))
-      out.push({ id: `ngx-down-${r.key}`, level: 'warning', title: `${r.names[0]}: nothing listening`, detail: `nginx forwards it to a port where nothing runs on this server`, go: { page: 'nginx', nshow: 'down', nq: r.names[0] } });
+      out.push({ id: `ngx-down-${r.key}`, level: 'warning', title: `${r.names[0]}: nothing listening`, detail: `nginx forwards it to a port where nothing runs on this server`, go: { page: 'nginx', site: r.key } });
+    // HTTPS certificates: expired, about to, or not for this name (only domains that point here: others get no visitors)
+    if (slow.certs)
+      for (const r of rows) {
+        if (notHere(dnsOf(r, slow.dns ?? null)?.verdict)) continue;
+        const c = certOf(r, slow.certs);
+        if (c.level !== 'bad' && c.level !== 'warn') continue;
+        const urgent = c.label === 'expired' || c.label === 'wrong certificate' || (c.cert && c.cert.validTo - now < 7 * DAY);
+        const kind = c.label.endsWith('days left') ? `expiring-${c.level}` : c.label.replace(/\W+/g, '-');
+        out.push({ id: `ngx-cert-${r.key}-${kind}`, level: urgent ? 'critical' : 'warning', title: `${r.names[0]}: ${c.label === 'wrong certificate' ? c.label : `certificate ${c.label}`}`, detail: c.detail, go: { page: 'nginx', site: r.key } });
+      }
     const away = rows.filter((r) => notHere(dnsOf(r, slow.dns ?? null)?.verdict));
     if (away.length)
       out.push({ id: `ngx-dns-${away.length}`, level: 'info', title: `${away.length} domain${away.length > 1 ? 's' : ''} point elsewhere`, detail: `${away.slice(0, 3).map((r) => r.names[0]).join(', ')}${away.length > 3 ? ' …' : ''}: these sites get no traffic here`, go: { page: 'nginx', nshow: 'dns' } });
