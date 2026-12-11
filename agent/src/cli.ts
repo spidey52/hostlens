@@ -210,7 +210,7 @@ async function main() {
   if (actions) collector.apps = new Apps(dataDir);
   collector.start();
 
-  const hubCfg = hubLink.config;
+  const hubCfg = readHubConfig(dataDir); // (the link reads it when it starts, after these lines)
   const buf = outbox.buffered();
   console.log(`Hostlens agent ${version}`);
   console.log(`pm2         ${pm2Note}`);
