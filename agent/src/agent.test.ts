@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Outbox } from './outbox.js';
 import { cleanHubUrl, readHubConfig, writeHubConfig } from './link.js';
 import { CertCheck, covers } from './certs.js';
-import { parseListen } from './nginx.js';
+import { loadConfig, parseListen } from './nginx.js';
 
 test('hub addresses are tidied', () => {
   assert.equal(cleanHubUrl('100.64.0.10'), 'ws://100.64.0.10:9600');
@@ -138,4 +138,31 @@ test('certificate probe: refused port, IPv6 wildcard, a PROXY line first', async
   assert.ok('error' in r.names['a.example.com']);
   const b = r.names['b.example.com'];
   assert.ok('error' in b && /\[::1\]:1|EADDRNOTAVAIL|ENETUNREACH|EAFNOSUPPORT/.test(b.error), JSON.stringify(b));
+});
+
+test('nginx config: editor swap files, odd whitespace and an include of itself do not run away', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-ngx-'));
+  try {
+    const sites = path.join(dir, 'sites-enabled');
+    fs.mkdirSync(sites);
+    fs.writeFileSync(path.join(dir, 'nginx.conf'), `events {}\nhttp {\n  include ${sites}/*;\n}\n`);
+    fs.writeFileSync(path.join(sites, 'api'), 'server {\n  server_name api.example.com;\f\n  listen 80;\n}\n');
+    // what vim leaves next to a file it edits: binary, the lines backwards, a form feed and a vertical tab in it
+    const swap = Buffer.concat([Buffer.from('b0VIM 9.1\0\0\0\f\v'), Buffer.alloc(64), Buffer.from('}\n  location / { proxy_pass http://127.0.0.1:3000; }\nserver {\n\v\f\0')]);
+    fs.writeFileSync(path.join(sites, '.api.swp'), swap);
+    fs.writeFileSync(path.join(sites, 'api.bak'), swap); // the same bytes under a name nginx would read
+    fs.writeFileSync(path.join(sites, 'loop'), `include ${sites}/loop;\nserver { server_name loop.example.com; listen 81; }\n`);
+
+    const t = Date.now();
+    const c = loadConfig(path.join(dir, 'nginx.conf'));
+    assert.ok(Date.now() - t < 2000, 'read in well under two seconds');
+    const read = c.files.map((f) => path.basename(f.path));
+    assert.ok(!read.includes('.api.swp'), 'a dot file is skipped, as nginx does');
+    assert.ok(read.includes('api.bak') && read.includes('loop'));
+    assert.ok(c.errors.some((e) => e.includes('includes itself')));
+    const names = JSON.stringify(c.tree);
+    assert.ok(names.includes('api.example.com') && names.includes('loop.example.com'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

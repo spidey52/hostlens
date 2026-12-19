@@ -117,7 +117,7 @@ function tokens(text: string): Tok[] {
     if (ch === '\n') {
       line++;
       i++;
-    } else if (ch === ' ' || ch === '\t' || ch === '\r') i++;
+    } else if (/\s/.test(ch)) i++; // any whitespace (also a form feed or a non-breaking space): a word stops at all of them
     else if (ch === '#') while (i < n && text[i] !== '\n') i++;
     else if (ch === ';' || ch === '{' || ch === '}') {
       out.push({ v: ch, line, q: false });
@@ -150,6 +150,10 @@ function tokens(text: string): Tok[] {
         }
         s += text[i++];
       }
+      if (!s) {
+        i++; // never stay on one character: no word here
+        continue;
+      }
       out.push({ v: s, line, q: false });
     }
   }
@@ -172,6 +176,16 @@ export function loadConfig(conf: string) {
   const files: { path: string; size: number }[] = [];
   const errors: string[] = [];
 
+  // the files being read now, outermost first: one that includes itself (or a file above it) is not read again
+  const chain = new Set<string>();
+  const realOf = (f: string) => {
+    try {
+      return fs.realpathSync(f); // sites-enabled holds links to sites-available
+    } catch {
+      return f;
+    }
+  };
+
   const include = (pattern: string | undefined, from: Directive, depth: number): Directive[] => {
     if (!pattern) return [];
     const abs = path.isAbsolute(pattern) ? pattern : path.join(prefix, pattern);
@@ -182,11 +196,13 @@ export function loadConfig(conf: string) {
         errors.push(`${from.file}:${from.line}: include ${pattern}: a wildcard in a folder name is not followed`);
         return [];
       }
-      const re = globRe(path.basename(abs));
+      const base = path.basename(abs);
+      const re = globRe(base);
       try {
         list = fs
           .readdirSync(dir)
-          .filter((f) => re.test(f))
+          // as nginx (glob): a wildcard does not match a leading dot, so editor files (.site.swp) are not read
+          .filter((f) => re.test(f) && (!f.startsWith('.') || base.startsWith('.')))
           .sort()
           .map((f) => path.join(dir, f))
           .filter((f) => {
@@ -201,11 +217,27 @@ export function loadConfig(conf: string) {
         return [];
       }
     }
-    return list.flatMap((f) => parseFile(f, depth + 1));
+    return list.flatMap((f) => {
+      if (chain.has(realOf(f))) {
+        errors.push(`${from.file}:${from.line}: include ${pattern}: ${f} includes itself, not read again`);
+        return [];
+      }
+      return parseFile(f, depth + 1);
+    });
   };
 
   const parseFile = (file: string, depth: number): Directive[] => {
     if (depth > 20) return [];
+    const real = realOf(file);
+    chain.add(real);
+    try {
+      return parseOne(file, depth);
+    } finally {
+      chain.delete(real);
+    }
+  };
+
+  const parseOne = (file: string, depth: number): Directive[] => {
     if (files.length >= MAX_FILES) {
       errors.push(`more than ${MAX_FILES} files: the rest is not read`);
       return [];
