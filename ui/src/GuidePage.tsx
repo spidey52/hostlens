@@ -581,7 +581,7 @@ export const DOC_PAGES: DocPage[] = [
     group: 'Administration',
     title: 'Restarts and app settings',
     lead: 'Restart, stop and start services, edit pm2 apps and containers, start new ones.',
-    keywords: 'restart reload stop start env environment variables pm2 docker compose rename new service actions',
+    keywords: 'restart reload stop start remove delete container env environment variables pm2 docker compose rename new service actions',
     sections: [
       {
         id: 'actions',
@@ -591,6 +591,10 @@ export const DOC_PAGES: DocPage[] = [
             <P>
               Needs <Code>actions = on</Code> in the settings file. Operators and admins get <Ui>Actions</Ui> on a service: restart, reload (pm2 cluster apps,
               no downtime), stop, start. Every action asks first and is recorded with who did it.
+            </P>
+            <P>
+              Admins also get <Ui>Remove container</Ui> on a stopped Docker container: <Code>docker rm</Code>, for good. Its image and named volumes stay;
+              tick the box to delete its unnamed volumes too.
             </P>
             <P>systemd units go through the root helper, and only those on its <Go to="root">units list</Go>.</P>
           </>

@@ -210,11 +210,10 @@ export class Docker extends EventEmitter {
     return value;
   }
 
-  /** restart, stop or start a container (Docker gives it 10 s to stop before it is killed). */
-  /** POST that answers 204 (or 304) when done; anything else is an error with Docker's message. */
-  private post(p: string, what: string): Promise<void> {
+  /** POST (or DELETE) that answers 204 (or 304) when done; anything else is an error with Docker's message. */
+  private post(p: string, what: string, method = 'POST'): Promise<void> {
     return new Promise((resolve, reject) => {
-      const req = this.request(p, { method: 'POST', timeout: 60_000 });
+      const req = this.request(p, { method, timeout: 60_000 });
       req.on('timeout', () => req.destroy(new Error(`docker: ${what} timed out`)));
       req.on('error', reject);
       req.on('response', (res) => {
@@ -238,6 +237,12 @@ export class Docker extends EventEmitter {
     return this.post(`/containers/${encodeURIComponent(id)}/rename?name=${encodeURIComponent(name)}`, 'rename');
   }
 
+  /** docker rm (never forced: Docker refuses a running container); volumes: its anonymous volumes too (rm -v),
+   *  named volumes always stay. */
+  remove(id: string, volumes: boolean) {
+    return this.post(`/containers/${encodeURIComponent(id)}?v=${volumes ? 1 : 0}`, 'remove', 'DELETE');
+  }
+
   /** docker inspect, for the settings page */
   inspectRaw(id: string): Promise<any> {
     return this.json(`/containers/${encodeURIComponent(id)}/json`, 10_000);
@@ -247,6 +252,7 @@ export class Docker extends EventEmitter {
     return this.json(`/images/${encodeURIComponent(image)}/json`, 10_000).then((r: any) => r?.Config?.Env ?? []).catch(() => []);
   }
 
+  /** restart, stop or start a container (Docker gives it 10 s to stop before it is killed). */
   act(kind: 'restart' | 'stop' | 'start', id: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const req = this.request(`/containers/${encodeURIComponent(id)}/${kind}?t=10`, { method: 'POST', timeout: 60_000 });

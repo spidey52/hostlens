@@ -10,7 +10,7 @@
 // Requests (m), all JSON with an id:
 //   logs {svc} (follow one service's logs, null = none; answers with a tail), nginx, nginx-file {path}, nginx-dns,
 //   nginx-certs {fresh} (the certificate nginx gives each HTTPS domain),
-//   action {svc, do}, app-get|app-save|app-delete, docker-rename, docker-env, compose-up, watch, watch-set,
+//   action {svc, do}, app-get|app-save|app-delete, docker-rename, docker-remove {svc, volumes}, docker-env, compose-up, watch, watch-set,
 //   nginx-archived|nginx-archive|nginx-restore|nginx-reload|nginx-logformat, requests-import, disks, docker-df, scan,
 //   ls|read|download|size {path}, ping
 import { listeningPorts, type Collector, type LogLine } from './collector.js';
@@ -32,7 +32,7 @@ export const atLeast = (role: Role, need: Role) => RANK[role] >= RANK[need];
 // what each request needs; anything not listed: any signed-in user (viewer)
 const NEED: Record<string, Role> = {
   watch: 'operator', 'watch-set': 'admin', 'requests-import': 'admin',
-  'app-get': 'admin', 'app-save': 'admin', 'app-delete': 'admin', 'docker-rename': 'admin', 'docker-env': 'admin', 'compose-up': 'admin',
+  'app-get': 'admin', 'app-save': 'admin', 'app-delete': 'admin', 'docker-rename': 'admin', 'docker-remove': 'admin', 'docker-env': 'admin', 'compose-up': 'admin',
   'nginx-archive': 'admin', 'nginx-restore': 'admin', 'nginx-reload': 'admin', 'nginx-logformat': 'admin',
   action: 'operator', scan: 'operator', ls: 'operator', read: 'operator', download: 'operator', size: 'operator',
 };
@@ -189,6 +189,7 @@ export function startAgent(c: Collector, o: AgentOptions) {
         case 'app-save':
         case 'app-delete':
         case 'docker-rename':
+        case 'docker-remove':
         case 'docker-env':
         case 'compose-up': {
           if (!o.actions) throw new Error('changing services is off on this agent: start it with --actions');
@@ -203,9 +204,11 @@ export function startAgent(c: Collector, o: AgentOptions) {
                   ? c.appDelete(svc, by)
                   : m.t === 'docker-rename'
                     ? c.dockerRename(svc, String(m.name ?? ''), by)
-                    : m.t === 'docker-env'
-                      ? c.dockerEnv(svc, m.env ?? {}, by).then((out) => ({ out }))
-                      : c.composeUp(String(m.file ?? ''), by).then((out) => ({ out }));
+                    : m.t === 'docker-remove'
+                      ? c.dockerRemove(svc, m.volumes === true, by)
+                      : m.t === 'docker-env'
+                        ? c.dockerEnv(svc, m.env ?? {}, by).then((out) => ({ out }))
+                        : c.composeUp(String(m.file ?? ''), by).then((out) => ({ out }));
           void job
             .then((r) => send(cl, { t: 'app', id: m.id, ...(r && typeof r === 'object' ? r : {}) }))
             .catch((e: Error) => send(cl, { t: 'error', id: m.id, message: e.message }));

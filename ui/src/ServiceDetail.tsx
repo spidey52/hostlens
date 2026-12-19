@@ -178,7 +178,7 @@ export function ServiceDetail({ agent, svcKey, onClose }: { agent: Agent; svcKey
             )}
           </Group>
           <Group gap="sm" wrap="nowrap">
-            {svc && <ServiceActions agent={agent} svc={svc} label={svcName(svc)} />}
+            {svc && <ServiceActions agent={agent} svc={svc} label={svcName(svc)} onRemoved={onClose} />}
             {svc && <AppSettingsButton agent={agent} svc={svc} />}
             {(isHost || tab !== 'logs') && <SegmentedControl size="xs" value={range} onChange={setRange} data={Object.keys(RANGES)} />}
             <ActionIcon variant="subtle" color="gray" onClick={onClose} aria-label="Close">

@@ -737,6 +737,11 @@ export class Agent {
     return this.request({ t: 'docker-rename', svc, name }, 30_000);
   }
 
+  /** docker rm of a stopped container (admins); volumes: its anonymous volumes too */
+  dockerRemove(svc: string, volumes: boolean) {
+    return this.request({ t: 'docker-remove', svc, volumes }, 70_000);
+  }
+
   dockerEnv(svc: string, env: Record<string, string>) {
     return this.request<{ out: string }>({ t: 'docker-env', svc, env }, 10 * 60_000);
   }

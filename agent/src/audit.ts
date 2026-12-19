@@ -2,7 +2,7 @@
 // as an audit row (feed.ts), with who and what. Never passwords or env values (only env names).
 
 export const CHANGES = new Set([
-  'action', 'app-save', 'app-delete', 'docker-rename', 'docker-env', 'compose-up', 'watch-set', 'scan', 'requests-import',
+  'action', 'app-save', 'app-delete', 'docker-rename', 'docker-remove', 'docker-env', 'compose-up', 'watch-set', 'scan', 'requests-import',
   'nginx-archive', 'nginx-restore', 'nginx-reload', 'nginx-logformat', 'download', 'read',
 ]);
 const SECRET = new Set(['password', 'key', 'session', 'ticket']);

@@ -561,6 +561,23 @@ export class Collector extends EventEmitter {
     this.record(`docker/${name}`, 'action', Date.now(), { do: 'rename', by, renamed: { from: key.replace(/^docker\//, ''), to: name } });
   }
 
+  /** docker rm of a stopped container, for good (its anonymous volumes too if asked; named volumes stay). */
+  async dockerRemove(key: string, volumes: boolean, by: string) {
+    if (!this.apps) throw new Error('changing services is off on this agent');
+    const id = this.dockerIdOf(key);
+    const state = this.docker!.containers.get(id)?.state ?? '';
+    if (state === 'running' || state === 'restarting' || state === 'paused') throw new Error(`the container is ${state}: stop it first`);
+    const detail: Record<string, unknown> = { do: 'remove', by, volumes };
+    try {
+      await this.docker!.remove(id, volumes);
+    } catch (e) {
+      detail.error = (e as Error).message;
+      this.record(key, 'action', Date.now(), detail);
+      throw e;
+    }
+    this.record(key, 'action', Date.now(), detail);
+  }
+
   async dockerEnv(key: string, env: Record<string, string>, by: string) {
     if (!this.apps) throw new Error('changing services is off on this agent');
     const before = (await this.apps.describeDocker(this.docker!, this.dockerIdOf(key))).compose?.override ?? {};
